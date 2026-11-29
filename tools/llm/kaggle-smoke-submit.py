@@ -61,7 +61,7 @@ def main():
             assert isinstance(entries,list) and all(isinstance(v,str) for v in entries),"NOTEBOOK_INVALID_SOURCE_METADATA"
             return {v.strip() for v in entries if v.strip()}
         assert not any(sources(k) for k in ("competition_sources","kernel_sources","model_sources")),"NOTEBOOK_HAS_EXISTING_INPUTS"
-        allowed_previous={owner+"/ro-kaggle-drive-test-46222294034"}
+        allowed_previous={owner+"/ro-kaggle-drive-test-46222294034",owner+"/ro-kaggle-drive-test-46224041714"}
         assert sources("dataset_sources").issubset(allowed_previous),"NOTEBOOK_HAS_UNEXPECTED_DATASET_INPUTS"
         log("KAGGLE_NOTEBOOK_PRIVATE_DETAIL_CONFIRMED")
         conf=pathlib.Path(os.environ["RO_CACHE_TMP"])/"drive.conf"
@@ -104,7 +104,7 @@ def main():
                 page_token=response.next_page_token
                 if not page_token:return refs
             raise RuntimeError("KAGGLE_DATASET_LIST_INCOMPLETE")
-        for old_slug in ("ro-kaggle-drive-test-46221870967","ro-kaggle-probe-46222026451","ro-kaggle-drive-test-46222294034"):
+        for old_slug in ("ro-kaggle-drive-test-46221870967","ro-kaggle-probe-46222026451","ro-kaggle-drive-test-46222294034","ro-kaggle-drive-test-46224041714"):
             old_ref=owner+"/"+old_slug
             log("KAGGLE_PHASE=check_previous_dataset "+old_slug)
             if old_ref.casefold() in own_datasets():
@@ -160,6 +160,12 @@ def main():
             nb={"nbformat":4,"nbformat_minor":5,"metadata":{"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"}},"cells":[{"cell_type":"code","id":"dual-t4-smoke","metadata":{},"source":code.splitlines(keepends=True),"execution_count":None,"outputs":[]}]}
             name="dual-t4-smoke.ipynb";(notebook/name).write_text(json.dumps(nb))
             meta.update(code_file=name,language="python",kernel_type="notebook",is_private=True,enable_gpu=True,enable_tpu=False,enable_internet=True,machine_shape="NvidiaTeslaT4",dataset_sources=[ds],competition_sources=[],kernel_sources=[],model_sources=[])
+            # A pulled notebook carries its old Docker image, which can pin a
+            # CPU image even when the machine shape requests T4 GPUs.
+            old_image=meta.pop("docker_image",None)
+            meta.pop("docker_image_pinning_type",None)
+            log("KAGGLE_PREVIOUS_IMAGE_KIND="+("gpu" if old_image and "gpu" in str(old_image).lower() else "cpu" if old_image and "cpu" in str(old_image).lower() else "other" if old_image else "none"))
+            log("KAGGLE_IMAGE_SELECTION=accelerator_default")
             (notebook/"kernel-metadata.json").write_text(json.dumps(meta))
             log("KAGGLE_PHASE=notebook_push")
             pushed=api.kernels_push(str(notebook),timeout="1800",acc="NvidiaTeslaT4")
