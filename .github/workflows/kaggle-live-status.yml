@@ -83,7 +83,7 @@ jobs:
               if q:print("GPU_USED_SECONDS="+str(q.time_used.total_seconds())+" GPU_TOTAL_SECONDS="+str(q.total_time_allowed.total_seconds()),flush=True)
           except Exception as e:
               print("QUOTA_HTTP="+str(safe_status(e)),flush=True)
-          for slug in ("ro-kaggle-drive-test-46222294034","ro-kaggle-drive-test-46221870967","ro-kaggle-probe-46222026451"):
+          for slug in ("ro-model-cache-index-7632129987aeab51","ro-model-cache-correct-7ec57c284e754dc5","ro-model-cache-verify-8b476883362d33e5","ro-model-cache-engine-3922428256e12f1f"):
               try: print("DATASET_STATUS="+slug+":"+state(api.dataset_status(owner+"/"+slug)),flush=True)
               except Exception as e: print("DATASET_STATUS="+slug+":HTTP_"+str(safe_status(e)),flush=True)
           PY
