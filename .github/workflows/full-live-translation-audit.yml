@@ -80,7 +80,7 @@ jobs:
           prepare_comparison_model_cache 'Index-Translate-9B-Q6_K'
           prepare_comparison_model_cache 'Hy-MT3-7B-Q8_0'
           prepare_comparison_model_cache 'Qwen3-14B-Q4_K_M'
-      - name: Allocate one T4 and prefetch all three cached models
+      - name: Select available ADC, allocate one T4 and prefetch all three cached models
         env:
           COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
           COLAB_ADC_JSON_V2: ${{ secrets.COLAB_ADC_JSON_V2 }}

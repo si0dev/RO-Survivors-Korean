@@ -11,7 +11,7 @@ select_colab_adc() { printf '%s\n' "$1" >> "$tmp/tried"; return 0; }
 allocate_gpu() {
   local count
   count=$(wc -l < "$tmp/tried")
-  if [ "$count" -lt 3 ]; then printf '%s\n' "503 Service Unavailable" > "$tmp/gpu-session.log"; return 1; fi
+  if [ "$count" -lt 3 ]; then printf '%s\n' "billing and quota information" "TooManyAssignmentsError: precondition failed" "503 Service Unavailable" > "$tmp/gpu-session.log"; return 1; fi
   return 0
 }
 check() { return 0; }
@@ -32,7 +32,7 @@ test -f "$tmp/comparison-session"
 test -z "${COLAB_ADC_JSON:-}${COLAB_ADC_JSON_V2:-}${COLAB_ADC_JSON_V3:-}"
 rm -f "$tmp/comparison-session" "$tmp/tried" "$tmp/checks"
 export COLAB_ADC_JSON=mock1 COLAB_ADC_JSON_V2=mock2 COLAB_ADC_JSON_V3=mock3
-allocate_gpu() { printf '%s\n' "429 quota exceeded; 503 Service Unavailable" > "$tmp/gpu-session.log"; return 1; }
+allocate_gpu() { printf '%s\n' "HTTP 429 Too Many Requests: quota exceeded; 503 Service Unavailable" > "$tmp/gpu-session.log"; return 1; }
 if allocate_comparison_session; then exit 1; fi
 test "$(wc -l < "$tmp/tried")" = 1
 test ! -e "$tmp/comparison-session"
