@@ -85,36 +85,33 @@ def main():
                 assert item["Size"]==e["size"] and item["ID"]
                 assets.append({**e,"id":item["ID"],"key":asset_key})
         log("DRIVE_CACHE_PREFLIGHT_OK assets="+str(len(assets)))
-        # Check only the two exact datasets from previous test runs.
-        # No new dataset or credential is uploaded unless cleanup is verified.
+        # The status endpoint returns 403 for deleted private datasets.
+        # Verify absence independently using the complete authenticated list.
+        def own_datasets():
+            refs=set();page_token=None
+            for _ in range(30):
+                response=api.dataset_list_with_response(mine=True,page_size=100,page_token=page_token)
+                for item in response.datasets or []:
+                    if item:refs.add(item.ref.casefold())
+                page_token=response.next_page_token
+                if not page_token:return refs
+            raise RuntimeError("KAGGLE_DATASET_LIST_INCOMPLETE")
         for old_slug in ("ro-kaggle-drive-test-46221870967","ro-kaggle-probe-46222026451"):
             old_ref=owner+"/"+old_slug
             log("KAGGLE_PHASE=check_previous_dataset "+old_slug)
-            try:
+            if old_ref.casefold() in own_datasets():
                 old_state=state(api.dataset_status(old_ref))
-            except HTTPError as e:
-                if e.response is not None and e.response.status_code==404:
-                    log("KAGGLE_PREVIOUS_DATASET_NOT_FOUND="+old_slug)
-                    continue
-                raise
-            log("KAGGLE_PREVIOUS_DATASET_STATUS="+old_slug+":"+old_state)
-            assert old_state in ("ready","error","failed"),"PREVIOUS_DATASET_NOT_READY"
-            try:
+                log("KAGGLE_PREVIOUS_DATASET_STATUS="+old_slug+":"+old_state)
+                assert old_state in ("ready","error","failed"),"PREVIOUS_DATASET_NOT_READY"
                 api.dataset_delete(owner,old_slug,no_confirm=True)
-            except HTTPError as e:
-                body=(e.response.text or "").lower() if e.response is not None else ""
-                for key,pat in {"phone_verification":r"phone.{0,30}verif|verif.{0,30}phone","permission":r"permission|forbidden|access.?denied","token_scope":r"scope|token.{0,30}permission","not_ready":r"not ready|processing|creating","terms":r"accept.{0,30}terms|terms of service"}.items():
-                    if re.search(pat,body):log("KAGGLE_DELETE_REASON="+key)
-                log("KAGGLE_DELETE_DENIED="+old_slug)
-                raise
-            log("KAGGLE_PREVIOUS_DATASET_DELETED="+old_slug)
-            try:
-                api.dataset_status(old_ref)
-            except HTTPError as e:
-                if e.response is None or e.response.status_code!=404:raise
-                log("KAGGLE_PREVIOUS_DATASET_REMOVAL_CONFIRMED="+old_slug)
+                log("KAGGLE_PREVIOUS_DATASET_DELETED="+old_slug)
+            for _ in range(10):
+                if old_ref.casefold() not in own_datasets():
+                    log("KAGGLE_PREVIOUS_DATASET_REMOVAL_CONFIRMED="+old_slug)
+                    break
+                time.sleep(3)
             else:raise RuntimeError("PREVIOUS_DATASET_REMOVAL_UNCONFIRMED")
-        # A separate non-secret probe has already demonstrated create access.
+        # Previous non-secret probe demonstrated create access.
         # Refresh immediately before handoff; only the expiring access token
         # is transferred, never the OAuth client secret or refresh token.
         cmd(sys.executable,str(ROOT/"colab-drive-auth.py"))
@@ -135,8 +132,12 @@ def main():
             assert state(response.status)=="ok","KAGGLE_PRIVATE_DATASET_CREATE_FAILED"
             created=True
             ticket.unlink()
-            for _ in range(36):
-                s=state(api.dataset_status(ds))
+            for attempt in range(36):
+                try:
+                    s=state(api.dataset_status(ds))
+                except HTTPError as e:
+                    if attempt>=12 or e.response is None or e.response.status_code not in (403,404):raise
+                    s="pending_registration"
                 if s=="ready":break
                 if s in ("error","failed"):raise RuntimeError("KAGGLE_DATASET_FAILED")
                 time.sleep(5)
@@ -181,8 +182,20 @@ def main():
         finally:
             if created:
                 # Deletion is restricted to the unique per-run private dataset.
-                api.dataset_delete(owner,slug,no_confirm=True)
-                log("PRIVATE_DRIVE_TICKET_DELETED")
+                for _ in range(36):
+                    try:
+                        api.dataset_delete(owner,slug,no_confirm=True)
+                        break
+                    except HTTPError as e:
+                        if e.response is None or e.response.status_code not in (403,404):raise
+                        time.sleep(5)
+                else:raise RuntimeError("PRIVATE_DRIVE_TICKET_DELETE_FAILED")
+                for _ in range(10):
+                    if ds.casefold() not in own_datasets():
+                        log("PRIVATE_DRIVE_TICKET_DELETED")
+                        break
+                    time.sleep(3)
+                else:raise RuntimeError("PRIVATE_DRIVE_TICKET_REMOVAL_UNCONFIRMED")
 if __name__=="__main__":
     try:main()
     except Exception as e:
