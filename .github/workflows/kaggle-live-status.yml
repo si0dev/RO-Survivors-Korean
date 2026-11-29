@@ -69,6 +69,16 @@ jobs:
           except Exception as e:
               print("NOTEBOOK_LIST_HTTP="+str(safe_status(e)),flush=True)
           try:
+              import tempfile,pathlib,json
+              with tempfile.TemporaryDirectory() as td:
+                  api.kernels_pull(ref,td,metadata=True)
+                  meta=json.loads((pathlib.Path(td)/"kernel-metadata.json").read_text())
+                  print("NOTEBOOK_DETAIL_PRIVATE="+str(meta.get("is_private")),flush=True)
+                  print("NOTEBOOK_DATASET_SOURCES="+json.dumps(meta.get("dataset_sources")),flush=True)
+                  print("NOTEBOOK_MACHINE_SHAPE="+str(meta.get("machine_shape")),flush=True)
+          except Exception as e:
+              print("NOTEBOOK_DETAIL_ERROR="+type(e).__name__,flush=True)
+          try:
               q=api.quota_view().gpu_quota
               if q:print("GPU_USED_SECONDS="+str(q.time_used.total_seconds())+" GPU_TOTAL_SECONDS="+str(q.total_time_allowed.total_seconds()),flush=True)
           except Exception as e:
