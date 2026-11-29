@@ -61,7 +61,7 @@ def main():
             assert isinstance(entries,list) and all(isinstance(v,str) for v in entries),"NOTEBOOK_INVALID_SOURCE_METADATA"
             return {v.strip() for v in entries if v.strip()}
         assert not any(sources(k) for k in ("competition_sources","kernel_sources","model_sources")),"NOTEBOOK_HAS_EXISTING_INPUTS"
-        allowed_previous={owner+"/ro-kaggle-drive-test-46222294034",owner+"/ro-kaggle-drive-test-46224041714",owner+"/ro-kaggle-drive-test-46225329721"}
+        allowed_previous={owner+"/ro-kaggle-drive-test-46222294034",owner+"/ro-kaggle-drive-test-46224041714",owner+"/ro-kaggle-drive-test-46225329721",owner+"/ro-kaggle-drive-test-46229751022"}
         assert sources("dataset_sources").issubset(allowed_previous),"NOTEBOOK_HAS_UNEXPECTED_DATASET_INPUTS"
         log("KAGGLE_NOTEBOOK_PRIVATE_DETAIL_CONFIRMED")
         conf=pathlib.Path(os.environ["RO_CACHE_TMP"])/"drive.conf"
@@ -104,7 +104,7 @@ def main():
                 page_token=response.next_page_token
                 if not page_token:return refs
             raise RuntimeError("KAGGLE_DATASET_LIST_INCOMPLETE")
-        for old_slug in ("ro-kaggle-drive-test-46221870967","ro-kaggle-probe-46222026451","ro-kaggle-drive-test-46222294034","ro-kaggle-drive-test-46224041714","ro-kaggle-drive-test-46225329721"):
+        for old_slug in ("ro-kaggle-drive-test-46221870967","ro-kaggle-probe-46222026451","ro-kaggle-drive-test-46222294034","ro-kaggle-drive-test-46224041714","ro-kaggle-drive-test-46225329721","ro-kaggle-drive-test-46229751022"):
             old_ref=owner+"/"+old_slug
             log("KAGGLE_PHASE=check_previous_dataset "+old_slug)
             if old_ref.casefold() in own_datasets():
@@ -203,7 +203,7 @@ def main():
             for m in report["models"]:log("MODEL_RESULT="+json.dumps(m,ensure_ascii=False))
             for c in report["copies"]:log("DRIVE_RESULT="+json.dumps(c,ensure_ascii=False))
             for r in report["rows"]:log("TRANSLATION_RESULT="+json.dumps(r,ensure_ascii=False))
-            log("KAGGLE_TEST_RESULT="+json.dumps({k:report[k] for k in ("benchmark_kind","input_count","elapsed_seconds","overlap_seconds","verified","dual_gpu_snapshot","final_gpu_snapshot","stage_metrics","parallel_wall_seconds","parallel_serial_estimate_seconds","status_counts")},ensure_ascii=False))
+            log("KAGGLE_TEST_RESULT="+json.dumps({k:report[k] for k in ("benchmark_kind","input_count","elapsed_seconds","copy_wall_seconds","copy_workers","overlap_seconds","verified","dual_gpu_snapshot","final_gpu_snapshot","stage_metrics","parallel_wall_seconds","parallel_serial_estimate_seconds","status_counts")},ensure_ascii=False))
         finally:
             if created:
                 # Deletion is restricted to the unique per-run private dataset.

@@ -47,6 +47,9 @@ NUMERIC=r"[+-]?\d+(?:\.\d+)?%?"
 # sign or percent. This is structural validation, not semantic scoring.
 IMPLICIT_NUMBERS=(
     (r"\bonce per second\b",r"(?<![\d.+-])1\s*초",1),
+    # Implicit singular frequency / target, never a general extra-number waiver.
+    (r"\bevery second\b",r"(?<![\d.+-])1\s*초\s*(?:마다|당)",1),
+    (r"\bfor each defeated enemy\b",r"적(?:을|이)?\s*(?<![\d.+-])1\s*(?:명|마리)\s*(?:씩\s*)?처치할\s*때마다",1),
     (r"\bonce per second\b",r"(?<![\d.+-])1\s*회",1),
     (r"\b(?:double|twice)\b",r"(?<![\d.+-])2\s*배",1),
     (r"\b(?:one primary stat|at most one)\b",r"(?<![\d.+-])1\s*개",1),

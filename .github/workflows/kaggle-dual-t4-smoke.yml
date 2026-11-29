@@ -22,7 +22,9 @@ jobs:
         with:
           python-version: '3.12'
       - name: Validate test code
-        run: python -m py_compile tools/llm/kaggle-smoke-remote.py tools/llm/kaggle-smoke-submit.py
+        run: |
+          python -m py_compile tools/llm/kaggle-smoke-remote.py tools/llm/kaggle-smoke-submit.py tools/llm/colab-translate.py tools/llm/colab-review.py
+          python tools/llm/kaggle-smoke-regression.py
       - name: Restore rclone from existing dependency release
         env:
           GH_TOKEN: ${{ github.token }}

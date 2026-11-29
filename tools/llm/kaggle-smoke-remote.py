@@ -133,9 +133,21 @@ def run():
     result={"run_id":EXPECTED_RUN,"gpus":gpu,"copies":[],"models":[],"rows":[]}
     with tempfile.TemporaryDirectory(prefix="ro-kaggle-",dir=base) as temp:
         root=pathlib.Path(temp);engine=root/"engine";engine.mkdir();paths={}
-        for a in ticket["assets"]:
+        # At most three transfers; archives are unpacked serially only after verification.
+        assets=ticket["assets"]
+        transfer_start=time.monotonic()
+        def transfer(a):
             p=root/(a["key"]+"-"+a["name"])
-            result["copies"].append(copy_drive(a,p,token))
+            return copy_drive(a,p,token)
+        with ThreadPoolExecutor(max_workers=3) as copier:
+            jobs=[copier.submit(transfer,a) for a in assets]
+            for f in jobs:
+                result["copies"].append(f.result())
+        result["copy_wall_seconds"]=round(time.monotonic()-transfer_start,3)
+        result["copy_workers"]=3
+        emit(copy_wall_seconds=result["copy_wall_seconds"],copy_workers=3)
+        for a in assets:
+            p=root/(a["key"]+"-"+a["name"])
             if a["kind"] in ("llama","cudart"):
                 with tarfile.open(p,"r:*") as tf:tf.extractall(engine,filter="data")
                 p.unlink()
@@ -179,8 +191,8 @@ def run():
                     sources.append(source)
         sources=sources[:200]
         assert len(sources)==200 and len(set(sources))==200,"BENCHMARK_INPUT_INVALID"
-        rows=[{"id":str(i+1),"source":s,"context":"RO Survivors game UI and skill descriptions","terms":{}} for i,s in enumerate(sources)]
-        result["benchmark_kind"]="synthetic_200"
+        rows=[{"id":str(i+1),"source":s,"context":"RO Survivors game UI and skill descriptions","terms":pipeline.chain_terms(s)} for i,s in enumerate(sources)]
+        result["benchmark_kind"]="synthetic_200_parallel_copy_and_validation"
         result["input_count"]=len(rows)
         spans=[]
         def timed(stage,row,fn,model):
@@ -213,7 +225,7 @@ def run():
                     verdict={"original":"SKIPPED","corrected":"SKIPPED"}
                 else:
                     verdict=timed("verify",{**row,"candidate":row["corrected"]},pipeline.verify_task,verifier)
-                result["rows"].append({**row,"verdict":verdict,"selection":pipeline.choose(row,verdict)})
+                result["rows"].append({**row,"verdict":verdict,"checks":{"original":pipeline.quality_checks(row["source"],row["draft"],row["terms"]),"corrected":pipeline.quality_checks(row["source"],row["corrected"],row["terms"])},"selection":pipeline.choose(row,verdict)})
         result["final_gpu_snapshot"]=gpu_stats()
     result["elapsed_seconds"]=round(time.monotonic()-start,2);result["spans"]=spans
     result["verified"]=sum(r["selection"]["status"]=="MODEL_VERIFIED" for r in result["rows"])

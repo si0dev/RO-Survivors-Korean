@@ -3,6 +3,12 @@ ROOT=pathlib.Path(__file__).resolve().parent
 
 def review_one(row,base):
     import json,requests
+    source=row["source"]
+    guidance=""
+    if re.search(r"\bDiscovery\b",source,re.I) and row.get("terms",{}).get("Discovery")=="아이템 희귀도":
+        guidance+="Discovery 是本游戏已批准属性名称 아이템 희귀도，不得因字面含义不同而拒绝。属性增加量的简洁韩语标签与完整句等价，只要数值和运算一致。\n"
+    if re.fullmatch(r"[+-]\d+(?:\.\d+)?\s*(?:s|sec|seconds?)\s+of\s+[^.!?]+[.]?",source.strip(),re.I):
+        guidance+="此原文为有符号的持续时间变化量。韩语的‘持续时间 +数值秒’形式是合法属性标签，必须按实际符号、状态、数值核对；若译成固定持续若干秒则拒绝。\n"
     prompt=("你是英韩游戏数值与技能效果的语义审校员，不是译者。"
             "独立解析英文和韩文，再比较它们表示的机制，而不是比较相同的数字或单词。\n"
             "检查清单：效果主体、目标、属性、运算方式、数值、单位、持续时间、触发条件、频率、否定、概率、上限和下限。"
@@ -17,7 +23,7 @@ def review_one(row,base):
             "发现任一明确语义差异或无法确认机制一致时输出 REJECT。"
             "只输出一个英文标签 ACCEPT 或 REJECT，不要翻译、解释或输出其他内容。\n"
             +("这是游戏术语表中的已批准名称，按词义与语境核对，不要求其他措辞逐字相同。若原文是标题或不完整片段，仅验证原文可见内容，不补充上下文。\n" if row.get("terms") or row.get("context") else "")
-            +json.dumps({"English":row["source"],"Korean":row["candidate"],**({"Approved terms":row["terms"]} if row.get("terms") else {}),**({"Context":row["context"]} if row.get("context") else {})},ensure_ascii=False))
+            +guidance+json.dumps({"English":row["source"],"Korean":row["candidate"],**({"Approved terms":row["terms"]} if row.get("terms") else {}),**({"Context":row["context"]} if row.get("context") else {})},ensure_ascii=False))
     try:
         res=requests.post(base+"/v1/chat/completions",
                           json={"messages":[{"role":"user","content":prompt}],
