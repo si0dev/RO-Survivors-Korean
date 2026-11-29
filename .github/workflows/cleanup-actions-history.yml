@@ -1,5 +1,5 @@
 name: Repository maintenance
-run-name: Maintenance / ${{ github.event_name == 'workflow_dispatch' && inputs.task || github.event_name == 'schedule' && github.event.schedule == '47 20 * * *' && 'history' || github.event_name == 'push' && 'retired-history' || 'merged-branches' }}
+run-name: Maintenance / ${{ github.event_name == 'workflow_dispatch' && inputs.task || github.event_name == 'schedule' && github.event.schedule == '47 20 * * *' && 'history' || github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Clean completed test CI:') && 'test-history' || github.event_name == 'push' && 'retired-history' || 'merged-branches' }}
 on:
   workflow_dispatch:
     inputs:
@@ -11,6 +11,7 @@ on:
         options:
           - history
           - retired-history
+          - test-history
           - merged-branches
           - retired-tests
       dry_run:
@@ -157,7 +158,7 @@ jobs:
           PY
   retired-history:
     needs: history
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.task == 'retired-history') || (github.event_name == 'schedule' && github.event.schedule == '47 20 * * *'))
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Clean completed test CI:')) || (github.event_name == 'workflow_dispatch' && inputs.task == 'retired-history') || (github.event_name == 'schedule' && github.event.schedule == '47 20 * * *'))
     permissions:
       actions: write
       contents: read
@@ -261,8 +262,86 @@ jobs:
           if remaining and not dry:
               raise RuntimeError("Retired runs remain")
           PY
+  test-history:
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Clean completed test CI:')) || (github.event_name == 'workflow_dispatch' && inputs.task == 'test-history'))
+    permissions:
+      actions: write
+    concurrency:
+      group: cleanup-actions-history
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Delete completed test CI runs only
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, time
+          from collections import Counter
+          repo = os.environ["GITHUB_REPOSITORY"]
+          dry = os.environ["DRY_RUN"].lower() == "true"
+          # Explicit test workflow identities; normal production runs are
+          # excluded unless they were executed on a test/* branch.
+          test_workflows = {
+              434284018: ".github/workflows/kaggle-dual-t4-smoke.yml",
+              434296540: ".github/workflows/kaggle-live-status.yml",
+              434418141: ".github/workflows/kaggle-private-cache.yml",
+              432316389: ".github/workflows/colab-smoke.yml",
+              433347548: ".github/workflows/colab-cache-layout-test.yml",
+              432839505: ".github/workflows/llm-dependency-cache.yml",
+              432836541: ".github/workflows/colab-cache-auth-mock.yml",
+              432436840: ".github/workflows/colab-drive-mount-test.yml",
+          }
+          # Preserve the runs that were active when this one-time push
+          # cleanup was requested, even if they finish before CI starts.
+          protected = {46239581490, 46239527243} if os.environ["GITHUB_EVENT_NAME"] == "push" else set()
+          protected.add(int(os.environ["GITHUB_RUN_ID"]))
+          def api(endpoint, *args):
+              return json.loads(subprocess.check_output(["gh", "api", *args, endpoint], text=True))
+          def scan():
+              pages = api(f"repos/{repo}/actions/runs?per_page=100", "--paginate", "--slurp")
+              return {r["id"]: r for p in pages for r in p["workflow_runs"]}
+          def is_test(r):
+              path = r.get("path") or ""
+              return (path.startswith(".github/workflows/")
+                      and (test_workflows.get(r["workflow_id"]) == path
+                           or (r.get("head_branch") or "").startswith("test/")))
+          runs = scan()
+          protected.update(r["id"] for r in runs.values() if r["status"] != "completed")
+          targets = [r for r in runs.values()
+                     if is_test(r) and r["status"] == "completed" and r["id"] not in protected]
+          print(f"TEST_CANDIDATES={len(targets)} CONCLUSIONS={dict(Counter(r['conclusion'] for r in targets))} DRY_RUN={dry}", flush=True)
+          deleted = skipped = 0
+          for old in targets:
+              rid = old["id"]
+              if dry:
+                  print(f"Would delete {rid}: {old['path']} ({old['conclusion']})", flush=True)
+                  continue
+              endpoint = f"repos/{repo}/actions/runs/{rid}"
+              fresh = api(endpoint)
+              if (rid in protected or not is_test(fresh) or fresh["status"] != "completed"
+                      or any(fresh[k] != old[k] for k in ("workflow_id", "path", "head_branch", "run_attempt", "updated_at", "conclusion"))):
+                  skipped += 1
+                  print(f"Preserving changed run {rid}", flush=True)
+                  continue
+              subprocess.run(["gh", "api", "--method", "DELETE", endpoint], check=True)
+              deleted += 1
+              print(f"Deleted {rid}: {old['path']} ({old['conclusion']})", flush=True)
+              time.sleep(1)
+          remaining = set(scan()) & {r["id"] for r in targets}
+          summary = f"TEST_CANDIDATES={len(targets)} DELETED={deleted} SKIPPED={skipped} REMAINING={len(remaining)} DRY_RUN={dry}"
+          print(summary, flush=True)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(summary + "\n")
+          if remaining and not dry:
+              raise RuntimeError("Some original test candidates remain")
+          PY
   merged-branches:
-    if: ${{ (github.ref == 'refs/heads/main' && (github.event_name != 'pull_request_target' || github.event.pull_request.merged == true)) && ((github.event_name == 'workflow_dispatch' && inputs.task == 'merged-branches') || (github.event_name == 'schedule' && github.event.schedule == '17 20 * * *') || github.event_name == 'pull_request_target' || github.event_name == 'push') }}
+    if: ${{ (github.ref == 'refs/heads/main' && (github.event_name != 'pull_request_target' || github.event.pull_request.merged == true)) && ((github.event_name == 'workflow_dispatch' && inputs.task == 'merged-branches') || (github.event_name == 'schedule' && github.event.schedule == '17 20 * * *') || github.event_name == 'pull_request_target' || (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Clean completed test CI:'))) }}
     permissions:
       contents: write
       pull-requests: read
