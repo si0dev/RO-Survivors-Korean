@@ -1,5 +1,5 @@
 name: Kaggle local disk cache benchmark
-# Retry once after Kaggle acknowledged cancellation before GPU allocation.
+# Retry local benchmark after second allocation cancellation; reuse existing datasets.
 on:
   push:
     branches: [test/kaggle-dual-t4]
