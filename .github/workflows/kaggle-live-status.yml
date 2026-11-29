@@ -6,26 +6,11 @@ on:
     paths: ['.github/workflows/kaggle-live-status.yml']
 permissions:
   contents: read
-  actions: write
 jobs:
   query:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - name: Stop only the stale local benchmark poller
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          id=46245976910
-          info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id")
-          test "$(jq -r .name <<< "$info")" = "Kaggle local disk cache benchmark"
-          test "$(jq -r .head_branch <<< "$info")" = "test/kaggle-dual-t4"
-          test "$(jq -r .head_sha <<< "$info")" = "751f9562a3871462b8ab19aed84117d06b76f5c1"
-          if test "$(jq -r .status <<< "$info")" != completed; then
-            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel"
-            echo "STALE_POLLER_CANCEL_REQUESTED=$id"
-          fi
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
