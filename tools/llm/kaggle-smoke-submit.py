@@ -61,7 +61,7 @@ def main():
             assert isinstance(entries,list) and all(isinstance(v,str) for v in entries),"NOTEBOOK_INVALID_SOURCE_METADATA"
             return {v.strip() for v in entries if v.strip()}
         assert not any(sources(k) for k in ("competition_sources","kernel_sources","model_sources")),"NOTEBOOK_HAS_EXISTING_INPUTS"
-        allowed_previous={owner+"/ro-kaggle-drive-test-46222294034",owner+"/ro-kaggle-drive-test-46224041714"}
+        allowed_previous={owner+"/ro-kaggle-drive-test-46222294034",owner+"/ro-kaggle-drive-test-46224041714",owner+"/ro-kaggle-drive-test-46225329721"}
         assert sources("dataset_sources").issubset(allowed_previous),"NOTEBOOK_HAS_UNEXPECTED_DATASET_INPUTS"
         log("KAGGLE_NOTEBOOK_PRIVATE_DETAIL_CONFIRMED")
         conf=pathlib.Path(os.environ["RO_CACHE_TMP"])/"drive.conf"
@@ -104,7 +104,7 @@ def main():
                 page_token=response.next_page_token
                 if not page_token:return refs
             raise RuntimeError("KAGGLE_DATASET_LIST_INCOMPLETE")
-        for old_slug in ("ro-kaggle-drive-test-46221870967","ro-kaggle-probe-46222026451","ro-kaggle-drive-test-46222294034","ro-kaggle-drive-test-46224041714"):
+        for old_slug in ("ro-kaggle-drive-test-46221870967","ro-kaggle-probe-46222026451","ro-kaggle-drive-test-46222294034","ro-kaggle-drive-test-46224041714","ro-kaggle-drive-test-46225329721"):
             old_ref=owner+"/"+old_slug
             log("KAGGLE_PHASE=check_previous_dataset "+old_slug)
             if old_ref.casefold() in own_datasets():
@@ -168,12 +168,12 @@ def main():
             log("KAGGLE_IMAGE_SELECTION=accelerator_default")
             (notebook/"kernel-metadata.json").write_text(json.dumps(meta))
             log("KAGGLE_PHASE=notebook_push")
-            pushed=api.kernels_push(str(notebook),timeout="1800",acc="NvidiaTeslaT4")
+            pushed=api.kernels_push(str(notebook),timeout="3600",acc="NvidiaTeslaT4")
             assert pushed and not pushed.error and pushed.versionNumber and not pushed.invalidDatasetSources,"KAGGLE_PUSH_FAILED"
             version=int(pushed.versionNumber)
             log("KAGGLE_SUBMITTED version="+str(version)+" url=https://www.kaggle.com/code/"+ref)
             version_ref=ref+"/"+str(version)
-            for attempt in range(150):
+            for attempt in range(300):
                 try:
                     s=state(api.kernels_status(version_ref).status)
                 except Exception as e:
@@ -198,11 +198,12 @@ def main():
             api.kernels_output(version_ref,str(out),file_pattern=r"(^|/)ro-kaggle-report\.json$",force=True,quiet=True)
             report=json.loads((out/"ro-kaggle-report.json").read_text())
             assert report["run_id"]==run_id and len(report["copies"])==len(assets) and len(report["models"])==3
-            assert report["overlap_seconds"]>0 and len(report["rows"])==12
+            assert report["overlap_seconds"]>0 and report["input_count"]==len(report["rows"])==200
+            assert len({r["source"] for r in report["rows"]})==200
             for m in report["models"]:log("MODEL_RESULT="+json.dumps(m,ensure_ascii=False))
             for c in report["copies"]:log("DRIVE_RESULT="+json.dumps(c,ensure_ascii=False))
             for r in report["rows"]:log("TRANSLATION_RESULT="+json.dumps(r,ensure_ascii=False))
-            log("KAGGLE_TEST_RESULT="+json.dumps({k:report[k] for k in ("elapsed_seconds","overlap_seconds","verified","dual_gpu_snapshot","final_gpu_snapshot")},ensure_ascii=False))
+            log("KAGGLE_TEST_RESULT="+json.dumps({k:report[k] for k in ("benchmark_kind","input_count","elapsed_seconds","overlap_seconds","verified","dual_gpu_snapshot","final_gpu_snapshot","stage_metrics","parallel_wall_seconds","parallel_serial_estimate_seconds","status_counts")},ensure_ascii=False))
         finally:
             if created:
                 # Deletion is restricted to the unique per-run private dataset.

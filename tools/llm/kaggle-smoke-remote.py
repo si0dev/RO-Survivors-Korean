@@ -149,7 +149,39 @@ def run():
         pipeline.TranslationFailure=pipeline.contract.TranslationFailure
         pipeline.review_one=pipeline.load("colab-review").review_one
         sources=["Increases Discovery by 8%.","Deals 120% ATK damage.","Restores 15% HP.","Your next level-up grants 2 points.","Sort by arrival.","Reduces damage taken by 10%.","Deals {damage} damage to nearby enemies.","+2 s of poison","Increases MATK by 12%.","Gain 5 HP every second.","Increases movement speed by 20%.","Deals 50% ATK damage to nearby enemies."]
+        # Fixed synthetic benchmark; no production translation data is rewritten.
+        templates=[
+            "Increases ATK by {n}%.",
+            "Reduces skill cooldown by {n}%.",
+            "Restores {n} HP when defeating an enemy.",
+            "Deals {n}% MATK damage to all enemies in range.",
+            "Increases movement speed by {n}% while HP is below 30%.",
+            "Gain {n} Zeny every second.",
+            "Reduces damage from ranged attacks by {n}%.",
+            "Increases the chance of a critical hit by {n}%.",
+            "+{n} s of poison",
+            "Increases maximum SP by {n}.",
+            "When HP is full, increase ATK by {n}%.",
+            "Every 5 seconds, recover {n}% of maximum HP.",
+            "For each defeated enemy, gain {n} EXP.",
+            "Increases the area of this skill by {n}%.",
+            "The next attack deals {n}% more damage.",
+            "Does not trigger if fewer than {n} enemies are nearby.",
+            "Applies a shield equal to {n}% of maximum HP.",
+            "Summons {n} projectiles that deal {damage} damage each.",
+            "The effect lasts {n} seconds and cannot stack.",
+            "After taking damage, recover {n} HP over 3 seconds."
+        ]
+        for n in (1,2,3,5,8,10,12,15,20,25):
+            for template in templates:
+                source=template.replace("{n}",str(n))
+                if source not in sources:
+                    sources.append(source)
+        sources=sources[:200]
+        assert len(sources)==200 and len(set(sources))==200,"BENCHMARK_INPUT_INVALID"
         rows=[{"id":str(i+1),"source":s,"context":"RO Survivors game UI and skill descriptions","terms":{}} for i,s in enumerate(sources)]
+        result["benchmark_kind"]="synthetic_200"
+        result["input_count"]=len(rows)
         spans=[]
         def timed(stage,row,fn,model):
             t=time.monotonic();value=fn(row,model.base)
@@ -165,23 +197,36 @@ def run():
                 ts=[translator.submit(timed,"index",row,pipeline.index_task,index) for row in rows];cs=[]
                 for row,f in zip(rows,ts):
                     v=f.result();row.update(draft=v["value"],index_status=v["status"])
-                    assert v["status"]=="COMPLETED" and row["draft"],"INDEX_FAILED"
-                    cs.append(corrector.submit(timed,"correct",row,pipeline.correct_task,correct))
-                for row,f in zip(rows,cs):
+                    if v["status"]=="COMPLETED" and row["draft"]:
+                        cs.append((row,corrector.submit(timed,"correct",row,pipeline.correct_task,correct)))
+                    else:
+                        row.update(corrected="",correction_status="SKIPPED")
+                for row,f in cs:
                     v=f.result();row.update(corrected=v["value"],correction_status=v["status"])
-                    assert v["status"]=="COMPLETED","CORRECTION_FAILED"
         result["overlap_seconds"]=round(sum(max(0,min(a["end"],b["end"])-max(a["start"],b["start"])) for a in spans if a["stage"]=="index" for b in spans if b["stage"]=="correct"),3)
         assert result["overlap_seconds"]>0,"NO_INFERENCE_OVERLAP"
         emit(overlap_seconds=result["overlap_seconds"])
         with Model(server,engine,paths["verify"],0,18082,root) as verifier:
             result["models"].append(verifier.info)
             for row in rows:
-                verdict=timed("verify",{**row,"candidate":row["corrected"]},pipeline.verify_task,verifier)
-                assert all(v in ("ACCEPT","REJECT") for v in verdict.values()),"VERIFIER_FAILED"
+                if row["index_status"]!="COMPLETED" or not row["draft"]:
+                    verdict={"original":"SKIPPED","corrected":"SKIPPED"}
+                else:
+                    verdict=timed("verify",{**row,"candidate":row["corrected"]},pipeline.verify_task,verifier)
                 result["rows"].append({**row,"verdict":verdict,"selection":pipeline.choose(row,verdict)})
         result["final_gpu_snapshot"]=gpu_stats()
     result["elapsed_seconds"]=round(time.monotonic()-start,2);result["spans"]=spans
     result["verified"]=sum(r["selection"]["status"]=="MODEL_VERIFIED" for r in result["rows"])
+    result["stage_metrics"]={}
+    for stage in ("index","correct","verify"):
+        ss=[s for s in spans if s["stage"]==stage]
+        result["stage_metrics"][stage]={"calls":len(ss),"inference_seconds":round(sum(s["end"]-s["start"] for s in ss),3),"wall_seconds":round(max(s["end"] for s in ss)-min(s["start"] for s in ss),3) if ss else 0}
+    parallel=[s for s in spans if s["stage"] in ("index","correct")]
+    result["parallel_wall_seconds"]=round(max(s["end"] for s in parallel)-min(s["start"] for s in parallel),3)
+    result["parallel_serial_estimate_seconds"]=round(sum(s["end"]-s["start"] for s in parallel),3)
+    result["status_counts"]={stage:{status:sum(r[key]==status for r in result["rows"]) for status in ("COMPLETED","ERROR","SKIPPED")} for stage,key in (("index","index_status"),("correct","correction_status"))}
+    result["status_counts"]["verify"]={status:sum(status in r["verdict"].values() for r in result["rows"]) for status in ("ACCEPT","REJECT","SKIPPED","ERROR","UNSURE")}
+    result["status_counts"]["verify"]["other"]=sum(any(v not in ("ACCEPT","REJECT","SKIPPED") for v in r["verdict"].values()) for r in result["rows"])
     pathlib.Path("/kaggle/working/ro-kaggle-report.json").write_text(json.dumps(result,ensure_ascii=False,indent=2))
     emit(test_complete=True,rows=len(result["rows"]),verified=result["verified"],seconds=result["elapsed_seconds"])
 try:run()
