@@ -44,7 +44,14 @@ def main():
         assert meta["id"].lower()==ref.lower() and meta["is_private"] is True,"NOTEBOOK_MUST_BE_PRIVATE"
         assert meta["kernel_type"]=="notebook","EXPECTED_EXISTING_NOTEBOOK"
         log("KAGGLE_PHASE=notebook_status")
-        st=state(api.kernels_status(ref).status)
+        try:
+            st=state(api.kernels_status(ref).status)
+        except Exception as e:
+            # Existing private notebook was successfully pulled above; no saved
+            # run may exist yet (status endpoint 404). A new version is intended.
+            if getattr(getattr(e,"response",None),"status_code",None)!=404:raise
+            st="not_started"
+            log("KAGGLE_NOTEBOOK_STATUS_HTTP_404")
         log("KAGGLE_NOTEBOOK_STATUS="+st)
         assert st in ("complete","error","cancelled","canceled","not_started","notstarted","failed","idle"),"NOTEBOOK_NOT_IDLE"
         assert not any(meta.get(k) for k in ("competition_sources","kernel_sources","model_sources","dataset_sources")),"NOTEBOOK_HAS_EXISTING_INPUTS"
@@ -118,8 +125,12 @@ def main():
             version=int(pushed.versionNumber)
             log("KAGGLE_SUBMITTED version="+str(version)+" url=https://www.kaggle.com/code/"+ref)
             version_ref=ref+"/"+str(version)
-            for _ in range(150):
-                s=state(api.kernels_status(version_ref).status)
+            for attempt in range(150):
+                try:
+                    s=state(api.kernels_status(version_ref).status)
+                except Exception as e:
+                    if attempt>=8 or getattr(getattr(e,"response",None),"status_code",None)!=404:raise
+                    s="pending_status_registration"
                 log("KAGGLE_STATUS="+s)
                 if s=="complete":break
                 if s in ("error","failed","cancelled","canceled"):raise RuntimeError("KAGGLE_RUN_"+s.upper())
