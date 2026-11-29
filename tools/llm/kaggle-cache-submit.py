@@ -51,7 +51,7 @@ def main():
             st="not_started"
             log("KAGGLE_NOTEBOOK_STATUS_HTTP_404")
         log("KAGGLE_NOTEBOOK_STATUS="+st)
-        assert st in ("complete","error","cancelled","canceled","not_started","notstarted","failed","idle"),"NOTEBOOK_NOT_IDLE"
+        assert st in ("complete","error","cancelled","canceled","cancel_acknowledged","not_started","notstarted","failed","idle"),"NOTEBOOK_NOT_IDLE"
         # Kaggle returns [""] for an empty source list after dataset deletion.
         def sources(key):
             entries=meta.get(key) or []
@@ -125,7 +125,7 @@ def main():
                 s="pending_status_registration"
             log("KAGGLE_STATUS="+s)
             if s=="complete":break
-            if s in ("error","failed","cancelled","canceled"):
+            if s in ("error","failed","cancelled","canceled","cancel_acknowledged"):
                 diagnostics=root/"diagnostics";diagnostics.mkdir()
                 try:
                     api.kernels_output(version_ref,str(diagnostics),file_pattern=r"(?i)(?:^|/)[^/]*\.(?:log|txt)$",force=True,quiet=True)
