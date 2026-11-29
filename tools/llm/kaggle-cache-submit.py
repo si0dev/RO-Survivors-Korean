@@ -70,6 +70,36 @@ def main():
             log("KAGGLE_NOTEBOOK_STATUS_HTTP_404")
         log("KAGGLE_NOTEBOOK_STATUS="+st)
         idle_states=("complete","error","cancelled","canceled","cancel_acknowledged","not_started","notstarted","failed","idle")
+        required_terminal_version=os.environ.get("RO_KAGGLE_REQUIRE_TERMINAL_VERSION","")
+        if required_terminal_version:
+            assert required_terminal_version.isdecimal() and not resume_version,"TERMINAL_PREFLIGHT_INVALID"
+            prior_ref=ref+"/"+required_terminal_version
+            # Check the precise previous version before creating any new GPU request.
+            for _ in range(12):
+                prior=state(api.kernels_status(prior_ref).status)
+                st=state(api.kernels_status(ref).status)
+                log("KAGGLE_PREVIOUS_VERSION="+required_terminal_version+" status="+prior+" latest="+st)
+                if prior in ("complete","error","failed","cancelled","canceled","cancel_acknowledged") and st in idle_states:break
+                if prior not in ("cancel_requested","cancelling","canceling"):raise RuntimeError("PREVIOUS_KAGGLE_VERSION_STILL_ACTIVE")
+                time.sleep(5)
+            else:raise RuntimeError("PREVIOUS_KAGGLE_CANCELLATION_UNCONFIRMED")
+            active=[];page_token=None
+            for _ in range(10):
+                page=api.kernels_list_with_response(mine=True,page_size=100,page_token=page_token)
+                for item in page.kernels or []:
+                    if not item:continue
+                    current=state(api.kernels_status(item.ref).status)
+                    if current not in idle_states:active.append({"ref":item.ref,"status":current})
+                page_token=page.next_page_token
+                if not page_token:break
+            else:raise RuntimeError("KAGGLE_NOTEBOOK_LIST_INCOMPLETE")
+            log("KAGGLE_ACTIVE_NOTEBOOKS="+json.dumps(active))
+            assert not active,"KAGGLE_OTHER_ACTIVE_NOTEBOOK"
+            quota=api.quota_view().gpu_quota
+            assert quota,"KAGGLE_GPU_QUOTA_UNAVAILABLE"
+            remaining=(quota.total_time_allowed-quota.time_used).total_seconds()
+            log("KAGGLE_GPU_QUOTA_REMAINING_SECONDS="+str(round(remaining)))
+            assert remaining>=1200,"KAGGLE_GPU_QUOTA_INSUFFICIENT"
         if not resume_version:
             assert st in idle_states,"NOTEBOOK_NOT_IDLE"
         else:
@@ -158,7 +188,7 @@ def main():
             log("KAGGLE_IMAGE_SELECTION=accelerator_default")
             (notebook/"kernel-metadata.json").write_text(json.dumps(meta))
             log("KAGGLE_PHASE=notebook_push")
-            pushed=api.kernels_push(str(notebook),timeout="3600",acc="NvidiaTeslaT4")
+            pushed=api.kernels_push(str(notebook),timeout="1200" if load_only else "3600",acc="NvidiaTeslaT4")
             assert pushed and not pushed.error and pushed.versionNumber and not pushed.invalidDatasetSources,"KAGGLE_PUSH_FAILED"
             version=int(pushed.versionNumber)
             log("KAGGLE_SUBMITTED version="+str(version)+" url=https://www.kaggle.com/code/"+ref)
@@ -181,7 +211,16 @@ def main():
                     log("KAGGLE_QUEUE_WAIT_SECONDS="+str(round(queue_age))+" limit="+str(queue_limit))
                     last_queue_log=queue_age
                 if queue_age>=queue_limit:
+                    latest=api.kernels_status(version_ref)
+                    current=state(latest.status)
+                    log("KAGGLE_QUEUE_DEADLINE_STATUS="+current+" failure_present="+str(bool(latest.failure_message)))
+                    if current not in ("queued","initializing","pending","starting","submitted","new_script","pending_status_registration"):
+                        queued_since=None;original_queue_age=0;last_queue_log=-60
+                        continue
+                    # Public status does not expose a cancellable session ID.
+                    # Never guess one or submit another version.
                     log("KAGGLE_REMOTE_PENDING="+version_ref+" original_run="+run_id)
+                    log("::error::Kaggle scheduler has not allocated a GPU; remote request remains active. No automatic resubmission.")
                     raise RuntimeError("KAGGLE_GPU_QUEUE_TIMEOUT_REMOTE_RETAINED")
             else:queued_since=None;original_queue_age=0;last_queue_log=-60
             if s in ("error","failed","cancelled","canceled","cancel_acknowledged","cancel_requested"):

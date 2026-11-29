@@ -1,5 +1,8 @@
 name: Kaggle local copy and model load benchmark
 on:
+  push:
+    branches: [test/kaggle-dual-t4]
+    paths: ['.github/workflows/kaggle-load-benchmark.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,6 +38,7 @@ jobs:
           RO_KAGGLE_CACHE_MODE: local
           RO_KAGGLE_LOAD_ONLY: '1'
           RO_KAGGLE_LOAD_PLAN: overlap_split
+          RO_KAGGLE_REQUIRE_TERMINAL_VERSION: '11'
           RO_KAGGLE_POLL_ATTEMPTS: '260'
           RO_KAGGLE_QUEUE_SECONDS: '600'
           RO_KAGGLE_CACHE_REFS: '{"index":"ro-model-cache-index-7632129987aeab51","correct":"ro-model-cache-correct-7ec57c284e754dc5","verify":"ro-model-cache-verify-8b476883362d33e5","engine":"ro-model-cache-engine-3922428256e12f1f"}'

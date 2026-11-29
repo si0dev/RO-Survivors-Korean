@@ -1,8 +1,5 @@
 name: Cancel Kaggle version 11 only
 on:
-  push:
-    branches: [test/kaggle-dual-t4]
-    paths: ['.github/workflows/kaggle-cancel-version11.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,7 +18,7 @@ jobs:
         run: |
           python -u - <<'PY'
           import time,json,importlib,inspect
-          import kaggle.api.kaggle_api_extended as ext
+          ext=importlib.import_module('kaggle.api.kaggle_api_extended')
           api=ext.KaggleApi();api.authenticate()
           owner=api.get_config_value(api.CONFIG_NAME_USER)
           assert owner.casefold()=="clcocd","OWNER_MISMATCH"
