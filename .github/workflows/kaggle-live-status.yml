@@ -32,6 +32,24 @@ jobs:
               s=api.kernels_status(ref)
               print("NOTEBOOK_STATUS="+state(s.status),flush=True)
               print("NOTEBOOK_FAILURE_PRESENT="+str(bool(s.failure_message)),flush=True)
+              import re
+              # Only print recognized non-sensitive failure markers and status words.
+              msg=str(s.failure_message or "")
+              patterns=r"DRIVE_[A-Z0-9_]+|EXPECTED_TWO_T4|PRIVATE_DRIVE_TICKET_NOT_MOUNTED|TICKET_RUN_MISMATCH|DISK_SPACE_INSUFFICIENT|ENGINE_[A-Z0-9_]+|FULL_GPU_OFFLOAD_UNCONFIRMED|GPU_PROCESS_MEMORY_NOT_VERIFIED|ModuleNotFoundError|ImportError|SyntaxError|PermissionError|FileNotFoundError|RuntimeError|AssertionError|out of memory|internet|accelerator|quota|timeout|expired|cancelled|failed to start|failed to mount|Docker|GPU|HTTP [0-9]{3}"
+              print("NOTEBOOK_FAILURE_MARKERS="+str(re.findall(patterns,msg,re.I)),flush=True)
+              # The log API is not available for every kernel failure. Inspect
+              # only log files and emit allowlisted diagnostic labels.
+              import pathlib,tempfile
+              with tempfile.TemporaryDirectory() as td:
+                  try:
+                      api.kernels_output(ref,td,file_pattern=r"(?i)(?:^|/)[^/]*\.(?:log|txt)$",force=True,quiet=True)
+                      for p in pathlib.Path(td).rglob("*"):
+                          if p.is_file():
+                              body=p.read_text(errors="replace")
+                              print("NOTEBOOK_LOG_MARKERS="+str(re.findall(patterns,body,re.I)[-40:]),flush=True)
+                              for line in body.splitlines():
+                                  if re.fullmatch(r'.*\{"test_failed": "[A-Za-z0-9_]+"\}\s*',line):print("REMOTE_FAILURE="+re.search(r'\{"test_failed": "[A-Za-z0-9_]+"\}',line).group(),flush=True)
+                  except Exception as e:print("NOTEBOOK_OUTPUT_HTTP="+str(safe_status(e)),flush=True)
           except Exception as e:
               print("NOTEBOOK_STATUS_HTTP="+str(safe_status(e)),flush=True)
           try:
