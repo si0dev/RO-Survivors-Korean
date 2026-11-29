@@ -1,5 +1,6 @@
 """Submit the smoke test to the existing private notebook, not production."""
-import os,sys,json,pathlib,tempfile,subprocess,configparser,time,hashlib,re,datetime,signal
+import os,sys,json,pathlib,tempfile,subprocess,configparser,time,hashlib,re,datetime,signal,traceback
+from requests.exceptions import HTTPError
 from kaggle.api.kaggle_api_extended import KaggleApi
 from colab_cache_layout import profile
 ROOT=pathlib.Path(__file__).resolve().parent
@@ -84,6 +85,31 @@ def main():
                 assert item["Size"]==e["size"] and item["ID"]
                 assets.append({**e,"id":item["ID"],"key":asset_key})
         log("DRIVE_CACHE_PREFLIGHT_OK assets="+str(len(assets)))
+        # Diagnose the previous denied upload without transmitting any credentials.
+        # Do not retry the secret-bearing operation if the harmless probe is denied.
+        probe_slug="ro-kaggle-probe-"+run_id
+        probe=root/"probe";probe.mkdir()
+        (probe/"probe.txt").write_text("RO Survivors Kaggle private upload permission test\n")
+        (probe/"dataset-metadata.json").write_text(json.dumps({"id":owner+"/"+probe_slug,"title":"RO private upload probe "+run_id,"licenses":[{"name":"other"}]}))
+        log("KAGGLE_PHASE=private_dataset_permission_probe")
+        try:
+            test=api.dataset_create_new(str(probe),public=False,quiet=True,convert_to_csv=False)
+        except HTTPError as e:
+            # Print only HTTP status and static stack function names, never
+            # request URLs, response bodies or credential data.
+            log("KAGGLE_PROBE_STACK="+",".join(f.name for f in traceback.extract_tb(e.__traceback__)[-12:]))
+            response=e.response
+            if response is not None:
+                body=(response.text or "").lower()
+                for key,pat in {"phone_verification":r"phone.{0,30}verif|verif.{0,30}phone","account_verification":r"verify your account|account.{0,30}verif","permission":r"permission|forbidden|access.?denied","token_scope":r"scope|token.{0,30}permission","storage":r"signaturedoesnotmatch|storage.googleapis|request has expired","terms":r"accept.{0,30}terms|terms of service"}.items():
+                    if re.search(pat,body):log("KAGGLE_PROBE_REASON="+key)
+            raise
+        assert state(test.status)=="ok","KAGGLE_PROBE_CREATE_REJECTED"
+        try:
+            log("KAGGLE_PRIVATE_DATASET_PROBE_OK")
+        finally:
+            api.dataset_delete(owner,probe_slug,no_confirm=True)
+            log("KAGGLE_PRIVATE_DATASET_PROBE_DELETED")
         # Refresh immediately before handoff; only the expiring access token
         # is transferred, never the OAuth client secret or refresh token.
         cmd(sys.executable,str(ROOT/"colab-drive-auth.py"))
@@ -99,6 +125,7 @@ def main():
         (ddir/"dataset-metadata.json").write_text(json.dumps({"id":ds,"title":"RO temporary Drive test "+run_id,"licenses":[{"name":"other"}]}))
         try:
             # Unique private dataset, removed in finally. No credential in notebook source.
+            log("KAGGLE_PHASE=private_drive_ticket_create")
             response=api.dataset_create_new(str(ddir),public=False,quiet=True,convert_to_csv=False)
             assert state(response.status)=="ok","KAGGLE_PRIVATE_DATASET_CREATE_FAILED"
             created=True
@@ -120,6 +147,7 @@ def main():
             name="dual-t4-smoke.ipynb";(notebook/name).write_text(json.dumps(nb))
             meta.update(code_file=name,language="python",kernel_type="notebook",is_private=True,enable_gpu=True,enable_tpu=False,enable_internet=True,machine_shape="NvidiaTeslaT4",dataset_sources=[ds],competition_sources=[],kernel_sources=[],model_sources=[])
             (notebook/"kernel-metadata.json").write_text(json.dumps(meta))
+            log("KAGGLE_PHASE=notebook_push")
             pushed=api.kernels_push(str(notebook),timeout="1800",acc="NvidiaTeslaT4")
             assert pushed and not pushed.error and pushed.versionNumber and not pushed.invalidDatasetSources,"KAGGLE_PUSH_FAILED"
             version=int(pushed.versionNumber)
