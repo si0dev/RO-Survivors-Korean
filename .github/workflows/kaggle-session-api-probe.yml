@@ -1,0 +1,105 @@
+name: Verify session-only cancellation through interactive API
+on:
+  push:
+    branches: [test/kaggle-dual-t4]
+    paths: ['.github/workflows/kaggle-session-api-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kaggle-dual-t4-smoke
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: github.ref == 'refs/heads/test/kaggle-dual-t4'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check 'kaggle==2.2.5' 'kagglesdk==0.1.38' 'six==1.17.0'
+      - name: Test create-operation session identity on existing private CPU notebook; cancel only that session
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: |
+          python -u - <<'PY'
+          import importlib,json,time
+          ext=importlib.import_module("kaggle.api.kaggle_api_extended")
+          from kagglesdk.kernels.types.kernels_api_service import ApiGetKernelRequest,ApiCreateKernelSessionRequest,ApiCancelKernelSessionRequest
+          from kagglesdk.common.types.operations_service import GetOperationRequest
+          api=ext.KaggleApi();api.authenticate()
+          owner=api.get_config_value(api.CONFIG_NAME_USER)
+          assert owner.casefold()=="clcocd"
+          idle={"complete","error","failed","cancelled","canceled","cancel_acknowledged","idle","not_started","notstarted"}
+          def state(x):return str(getattr(x,"name",x)).lower().rsplit(".",1)[-1]
+          def scan():
+              token=None;active=[]
+              for _ in range(10):
+                  p=api.kernels_list_with_response(mine=True,page_size=100,page_token=token)
+                  for k in p.kernels or []:
+                      if k:
+                          s=state(api.kernels_status(k.ref).status)
+                          if s not in idle:active.append({"ref":k.ref,"status":s})
+                  token=p.next_page_token
+                  if not token:return active
+              raise RuntimeError("ACCOUNT_SCAN_INCOMPLETE")
+          def ids_from(x):
+              ids=set()
+              def walk(v):
+                  if isinstance(v,dict):
+                      for k,val in v.items():
+                          if str(k).replace("_","").lower()=="kernelsessionid" and str(val).isdigit() and int(val)>0:ids.add(int(val))
+                          walk(val)
+                  elif isinstance(v,list):
+                      for val in v:walk(val)
+              walk(x)
+              return ids
+          ref=owner+"/ro-survivors-korean-io-benchmark"
+          before=scan();print("ACCOUNT_ACTIVE_BEFORE="+json.dumps(before),flush=True)
+          assert not before,"EXISTING_ACTIVE_SESSIONS"
+          q=api.quota_view().gpu_quota
+          assert q.time_reserved is not None and q.time_reserved.total_seconds()==0,"GPU_RESERVATION_NOT_CLEAR"
+          with api.build_kaggle_client() as client:
+              sdk=client.kernels.kernels_api_client
+              req=ApiGetKernelRequest();req.user_name=owner;req.kernel_slug=ref.split("/")[1]
+              d=sdk.get_kernel(req)
+              assert d.metadata.ref==ref and d.metadata.is_private and not d.metadata.enable_gpu and not d.metadata.enable_tpu,"CPU_NOTEBOOK_NOT_CONFIRMED"
+              assert d.metadata.machine_shape in ("",None,"Cpu","CPU","cpu"),"CPU_SHAPE_NOT_CONFIRMED"
+              assert d.metadata.docker_image and "gpu" not in d.metadata.docker_image.lower(),"CPU_IMAGE_NOT_CONFIRMED"
+              # Existing CPU notebook only. No save, no code execution or deletion.
+              req=ApiCreateKernelSessionRequest();req.slug=ref;req.language=d.metadata.language;req.kernel_type=d.metadata.kernel_type
+              req.docker_image=d.metadata.docker_image;req.enable_internet=False
+              if d.metadata.machine_shape:req.machine_shape=d.metadata.machine_shape
+              print("CPU_INTERACTIVE_SESSION_REQUEST",flush=True)
+              op=sdk.create_kernel_session(req)
+              sid=None
+              try:
+                  for _ in range(24):
+                      ids=ids_from(op.metadata)|ids_from(op.response)
+                      print("OPERATION="+json.dumps({"done":op.done,"has_name":bool(op.name),"metadata_fields":sorted(op.metadata) if isinstance(op.metadata,dict) else [],"response_fields":sorted(op.response) if isinstance(op.response,dict) else [],"explicit_kernel_session_ids":len(ids),"error_code":getattr(op.error,"code",None)}),flush=True)
+                      assert len(ids)<=1,"AMBIGUOUS_SESSION_ID"
+                      if ids:sid=ids.pop();break
+                      if op.done or not op.name:break
+                      time.sleep(5)
+                      get=GetOperationRequest();get.name=op.name
+                      op=client.common.operations_client.get_operation(get)
+              finally:
+                  if sid is not None:
+                      req=ApiCancelKernelSessionRequest();req.kernel_session_id=sid
+                      result=sdk.cancel_kernel_session(req)
+                      assert not result.error_message,"SESSION_CANCEL_REJECTED"
+                      print("SESSION_ONLY_CANCEL_ACCEPTED",flush=True)
+                  else:print("SESSION_ID_UNAVAILABLE_NO_CANCEL_SENT",flush=True)
+          for _ in range(12):
+              active=scan();q=api.quota_view().gpu_quota
+              print("ACCOUNT_ACTIVE_AFTER="+json.dumps(active),flush=True)
+              print("GPU_RESERVED_SECONDS="+str(q.time_reserved.total_seconds()),flush=True)
+              if not active and q.time_reserved.total_seconds()==0:break
+              time.sleep(5)
+          assert sid is not None and not active and q.time_reserved.total_seconds()==0,"SESSION_ONLY_CLEANUP_UNVERIFIED"
+          print("CANCEL_ACCEPTED_ACCOUNT_SCAN_CLEAR",flush=True)
+          PY
