@@ -80,6 +80,39 @@ jobs:
                   print("NOTEBOOK_MACHINE_SHAPE="+str(meta.get("machine_shape")),flush=True)
           except Exception as e:
               print("NOTEBOOK_DETAIL_ERROR="+type(e).__name__,flush=True)
+          # Inspect exact version, account-level owned notebook states, and public SDK capabilities.
+          try:
+              v=api.kernels_status(ref+"/9")
+              print("VERSION9_STATUS="+state(v.status),flush=True)
+              print("VERSION9_FAILURE_PRESENT="+str(bool(v.failure_message)),flush=True)
+              print("VERSION9_FAILURE_MESSAGE="+str(v.failure_message or "")[:500],flush=True)
+              print("VERSION9_STATUS_FIELDS="+json.dumps(sorted(k for k in dir(v) if not k.startswith("_") and not callable(getattr(v,k,None)))),flush=True)
+              logs=api.kernels_logs(ref+"/9")
+              print("VERSION9_LOG_LENGTH="+str(len(logs)),flush=True)
+          except Exception as e:print("VERSION9_QUERY_ERROR="+type(e).__name__+" HTTP="+str(safe_status(e)),flush=True)
+          try:
+              page=None;count=0;active=[]
+              for _ in range(10):
+                  result=api.kernels_list_with_response(mine=True,page_size=100,page_token=page)
+                  for item in result.kernels or []:
+                      if not item:continue
+                      count+=1
+                      if count>50:raise RuntimeError("ACCOUNT_NOTEBOOK_SCAN_LIMIT")
+                      try:
+                          current=state(api.kernels_status(item.ref).status)
+                          if current not in ("complete","error","failed","cancelled","canceled","cancel_acknowledged","not_started","notstarted","idle"):
+                              active.append({"ref":item.ref,"status":current})
+                      except Exception as e:print("ACCOUNT_NOTEBOOK_QUERY_HTTP="+str(safe_status(e)),flush=True)
+                  page=result.next_page_token
+                  if not page:break
+              print("ACCOUNT_NOTEBOOK_COUNT="+str(count),flush=True)
+              print("ACCOUNT_ACTIVE_NOTEBOOKS="+json.dumps(active),flush=True)
+          except Exception as e:print("ACCOUNT_SCAN_ERROR="+type(e).__name__,flush=True)
+          try:
+              with api.build_kaggle_client() as client:
+                  methods=[k for k in dir(client.kernels.kernels_api_client) if not k.startswith("_") and any(x in k.lower() for x in ("session","quota","accelerator","cancel","queue"))]
+                  print("KAGGLE_SDK_DIAGNOSTIC_METHODS="+json.dumps(methods),flush=True)
+          except Exception as e:print("SDK_INSPECTION_ERROR="+type(e).__name__,flush=True)
           try:
               q=api.quota_view().gpu_quota
               if q:print("GPU_USED_SECONDS="+str(q.time_used.total_seconds())+" GPU_TOTAL_SECONDS="+str(q.total_time_allowed.total_seconds()),flush=True)
