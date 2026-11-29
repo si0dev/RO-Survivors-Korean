@@ -193,6 +193,12 @@ def main():
             pushed=api.kernels_push(str(notebook),timeout="1200" if load_only else "3600",acc="NvidiaTeslaT4")
             assert pushed and not pushed.error and pushed.versionNumber and not pushed.invalidDatasetSources,"KAGGLE_PUSH_FAILED"
             version=int(pushed.versionNumber)
+            marker=os.environ.get("RO_KAGGLE_SESSION_MARKER")
+            if marker:
+                p=pathlib.Path(marker)
+                tmp=p.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"ref":ref,"version":version,"run_id":run_id}))
+                tmp.replace(p)
             log("KAGGLE_SUBMITTED version="+str(version)+" url=https://www.kaggle.com/code/"+ref)
             version_ref=ref+"/"+str(version)
         queued_since=None
