@@ -1,0 +1,39 @@
+name: Kaggle triple-resident 200 sentence benchmark
+on:
+  push:
+    branches: [test/kaggle-dual-t4]
+    paths: ['.github/workflows/kaggle-triple-translate.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kaggle-dual-t4-smoke
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    if: github.ref == 'refs/heads/test/kaggle-dual-t4'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check 'kaggle==2.2.5' 'kagglesdk==0.1.38' 'six==1.17.0' 'jupyter-kernel-client>=0.9,<1'
+      - name: Validate interactive benchmark
+        run: python -m py_compile tools/llm/kaggle-interactive-load.py tools/llm/kaggle-triple-translate-remote.py tools/llm/kaggle-smoke-remote.py
+      - name: Translate, correct and verify 200 fixed sentences on three resident models
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          RO_KAGGLE_SESSION_MARKER: ${{ runner.temp }}/ro-interactive-session.json
+          RO_KAGGLE_BENCHMARK: triple_translation
+          RO_KAGGLE_CACHE_REFS: '{"index":"ro-model-cache-index-7632129987aeab51","correct":"ro-model-cache-correct-7ec57c284e754dc5","verify":"ro-model-cache-verify-8b476883362d33e5","engine":"ro-model-cache-engine-3922428256e12f1f"}'
+        run: python -u tools/llm/kaggle-interactive-load.py
+      - name: Always cancel exact session and confirm no remaining visible sessions
+        if: ${{ always() }}
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          RO_KAGGLE_SESSION_MARKER: ${{ runner.temp }}/ro-interactive-session.json
+        run: python -u tools/llm/kaggle-interactive-load.py --cleanup

@@ -113,6 +113,21 @@ def verify(report,expected,run_id):
     if p["status"]=="loaded":
         m=p["model"];assert m["gpu"]=="0+1" and m["offloaded_layers"][0]==m["offloaded_layers"][1] and set(m["vram_by_gpu_mib"])=={"0","1"} and min(m["vram_by_gpu_mib"].values())>0
     log("SPLIT_PROBE_RESULT",p);log("LOAD_BENCHMARK_RESULT",report)
+def verify_translation(report,expected,run_id):
+    assert report["kind"]=="triple_resident_synthetic_200" and report["run_id"]==run_id
+    assert report["input_count"]==len(report["rows"])==200 and len({r["source"] for r in report["rows"]})==200
+    assert [r["id"] for r in report["rows"]]==[str(i) for i in range(1,201)]
+    assets={a["key"]:a for m in expected for a in m["assets"] if a["kind"]=="model"}
+    assert len(report["copies"])==3 and set(c["key"] for c in report["copies"])==set(assets)
+    for c in report["copies"]:assert c["bytes"]==assets[c["key"]]["size"] and c["sha256"]==assets[c["key"]]["sha256"]
+    assert [m["gpu"] for m in report["models"]]==[0,1,"0+1"]
+    assert all(m["offloaded_layers"][0]==m["offloaded_layers"][1] for m in report["models"])
+    assert report["models"][2]["split"]=="60,40" and min(report["models"][2]["vram_by_gpu_mib"].values())>0
+    assert report["verified"]==sum(r["selection"]["status"]=="MODEL_VERIFIED" for r in report["rows"])
+    for r in report["rows"]:log("TRANSLATION_RESULT",r)
+    log("TRIPLE_TRANSLATION_RESULT",{k:v for k,v in report.items() if k not in ("rows","spans")})
+    assert report["stage_metrics"]["index"]["calls"]==200 and report["stage_metrics"]["correct"]["calls"]==200 and report["stage_metrics"]["verify"]["calls"]==200,"INCOMPLETE_STAGE_EXECUTION"
+    assert report["stage_overlap_seconds"]["3"]>0,"NO_TRIPLE_INFERENCE_OVERLAP"
 def execute(response,code,expected,run_id):
     from jupyter_kernel_client import KernelClient
     base,token=endpoint(response)
@@ -121,11 +136,13 @@ def execute(response,code,expected,run_id):
     try:
         k.start(name="python3")
         log("JUPYTER_CONNECTED",True)
-        result=k.execute(code+"\nprint('RO_REPORT='+pathlib.Path('/kaggle/working/ro-kaggle-load-report.json').read_text().replace(chr(10),''))",timeout=1500,stop_on_error=True)
+        translate=os.environ.get("RO_KAGGLE_BENCHMARK")=="triple_translation"
+        report_path="/kaggle/working/ro-kaggle-triple-report.json" if translate else "/kaggle/working/ro-kaggle-load-report.json"
+        result=k.execute(code+"\nprint('RO_REPORT='+pathlib.Path("+repr(report_path)+").read_text().replace(chr(10),''))",timeout=1500,stop_on_error=True)
         output="".join("".join(o.get("text",[])) for o in result.get("outputs",[]) if o.get("output_type")=="stream" and o.get("name")=="stdout")
         for line in output.splitlines():
             if line.startswith("RO_REPORT="):
-                report=json.loads(line[len("RO_REPORT="):]);verify(report,expected,run_id);return
+                report=json.loads(line[len("RO_REPORT="):]);(verify_translation if translate else verify)(report,expected,run_id);return
             if line.startswith("{"):
                 try:d=json.loads(line)
                 except ValueError:continue
@@ -153,6 +170,11 @@ def main():
         assert set(d.metadata.dataset_data_sources or [])=={m["ref"] for m in expected},"NOTEBOOK_CACHE_INPUTS_CHANGED"
         helpers,sep,_=(ROOT/"kaggle-smoke-remote.py").read_text().partition("\ndef run():\n");assert sep
         code="EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\n"+helpers+"\n"+(ROOT/"kaggle-overlap-load-remote.py").read_text()
+        if os.environ.get("RO_KAGGLE_BENCHMARK")=="triple_translation":
+            modules={name:(ROOT/name).read_text() for name in ("pipeline.py","colab-translate.py","colab-review.py")}
+            bootstrap="import pathlib,sys,tempfile\np=pathlib.Path(tempfile.mkdtemp(prefix='ro-triple-code-'))\n"
+            bootstrap+="for name,source in "+repr(modules)+".items():\n    (p/name).write_text(source)\nsys.path.insert(0,str(p))\n"
+            code=bootstrap+"EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\n"+helpers+"\n"+(ROOT/"kaggle-triple-translate-remote.py").read_text()
         compile(code,"interactive-load-test","exec")
         for attempt in (1,2,3):
             assert clear(api),"ACCOUNT_NOT_IDLE"
