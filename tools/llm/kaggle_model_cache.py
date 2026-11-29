@@ -22,11 +22,14 @@ def inventory(api):
         if not page:return found
     raise RuntimeError("KAGGLE_DATASET_LIST_INCOMPLETE")
 def ready(api,ref):
-    for attempt in range(120):
+    # Large private model uploads may take several minutes to become visible.
+    # Only retry registration-like statuses on this known, owned cache reference.
+    for attempt in range(180):
         try:status=state(api.dataset_status(ref))
         except HTTPError as e:
-            if attempt>=24 or e.response is None or e.response.status_code not in (403,404):raise
-            status="registering"
+            code=e.response.status_code if e.response is not None else None
+            if code not in (403,404,429,500,502,503,504):raise
+            status="registering_http_"+str(code)
         if status=="ready":return
         if status in ("error","failed"):raise RuntimeError("KAGGLE_CACHE_DATASET_FAILED")
         if attempt%6==0:log("CACHE_DATASET_STATUS="+ref+":"+status)
@@ -128,5 +131,6 @@ if __name__=="__main__":
     try:build()
     except Exception as e:
         code=str(e) if re.fullmatch(r"[A-Z0-9_]+",str(e)) else type(e).__name__
-        log("CACHE_BUILD_FAILED="+code)
+        status=getattr(getattr(e,"response",None),"status_code",None)
+        log("CACHE_BUILD_FAILED="+code+(" HTTP="+str(status) if isinstance(status,int) else ""))
         raise SystemExit(1) from None
