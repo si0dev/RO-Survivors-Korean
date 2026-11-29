@@ -90,6 +90,16 @@ jobs:
               print("VERSION11_STATUS_FIELDS="+json.dumps(sorted(k for k in dir(v) if not k.startswith("_") and not callable(getattr(v,k,None)))),flush=True)
               logs=api.kernels_logs(ref+"/11")
               print("VERSION11_LOG_LENGTH="+str(len(logs)),flush=True)
+              if state(v.status)=="complete":
+                  import tempfile,pathlib
+                  with tempfile.TemporaryDirectory() as td:
+                      api.kernels_output(ref+"/11",td,file_pattern=r"(^|/)ro-kaggle-load-report\.json$",force=True,quiet=True)
+                      report=json.loads((pathlib.Path(td)/"ro-kaggle-load-report.json").read_text())
+                      assert report["run_id"]=="46265569608" and report["kind"]=="local_copy_and_gpu_load_only" and report["inference_requests"]==0
+                      print("VERSION11_LOAD_REPORT="+json.dumps(report),flush=True)
+              elif logs:
+                  import re
+                  print("VERSION11_LOG_PHASES="+json.dumps(re.findall(r'"(?:phase|test_failed)"\s*:\s*"([A-Za-z0-9_]+)"',logs)[-20:]),flush=True)
           except Exception as e:print("VERSION11_QUERY_ERROR="+type(e).__name__+" HTTP="+str(safe_status(e)),flush=True)
           try:
               page=None;count=0;active=[]
