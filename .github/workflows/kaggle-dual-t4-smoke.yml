@@ -1,0 +1,44 @@
+name: Kaggle dual T4 smoke test
+on:
+  push:
+    branches: [test/kaggle-dual-t4]
+    paths: ['.github/workflows/kaggle-dual-t4-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kaggle-dual-t4-smoke
+  cancel-in-progress: false
+jobs:
+  smoke:
+    if: github.ref == 'refs/heads/test/kaggle-dual-t4'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Validate test code
+        run: python -m py_compile tools/llm/kaggle-smoke-remote.py tools/llm/kaggle-smoke-submit.py
+      - name: Restore rclone from existing dependency release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore rclone
+      - name: Install pinned Kaggle CLI
+        run: python -m pip install --disable-pip-version-check 'kaggle==2.2.5'
+      - name: Verify existing Drive cache and submit private Kaggle test
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export RO_CACHE_TMP="$(mktemp -d)"
+          trap 'rm -rf "$RO_CACHE_TMP"' EXIT
+          test -n "$KAGGLE_API_TOKEN" || { echo KAGGLE_API_TOKEN_MISSING; exit 1; }
+          test -n "$RCLONE_CONFIG_SECRET" || { echo RCLONE_CONFIG_SECRET_MISSING; exit 1; }
+          python tools/llm/colab-drive-auth.py
+          python -u tools/llm/kaggle-smoke-submit.py
