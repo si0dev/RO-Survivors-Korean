@@ -40,18 +40,40 @@ def gpu_stats():
         result[i]={"name":torch.cuda.get_device_name(i),"uuid":None,"total_mib":total//1048576,"used_mib":(total-free)//1048576}
     return result
 
+def copy_progress(name,size,total,elapsed,verified=False):
+    percent=min(100.0,100*size/total) if total else 100.0
+    speed=size/max(elapsed,0.001)
+    remaining=max(0,total-size)/speed if speed else None
+    def duration(seconds):
+        if seconds is None:return "계산 중"
+        seconds=int(round(seconds))
+        minutes,seconds=divmod(seconds,60)
+        hours,minutes=divmod(minutes,60)
+        return (f"{hours}시간 " if hours else "")+f"{minutes}분 {seconds:02d}초"
+    def amount(value):
+        return f"{value/1024**3:.2f} GiB" if total>=1024**3 else f"{value/1024**2:.2f} MiB" if total>=1024**2 else f"{value/1024:.1f} KiB"
+    filled=int(percent/5)
+    bar="█"*filled+"░"*(20-filled)
+    status="복사·검증 완료" if verified else "복사 중"
+    print(f"[{status}] {name} | {bar} {percent:5.1f}% | {amount(size)} / {amount(total)} | 평균 {speed/1024**2:.1f} MiB/s | 경과 {duration(elapsed)}"+("" if verified else f" | 남은 시간 약 {duration(remaining)}"),flush=True)
+
 def copy_drive(asset,dest,token):
-    start=time.monotonic();h=hashlib.sha256();size=0;last=0
+    start=time.monotonic();h=hashlib.sha256();size=0;last=start
+    if asset["kind"]=="model":
+        print(f"[복사 시작] {asset['name']} | {asset['size']/1024**3:.2f} GiB",flush=True)
     with requests.get("https://www.googleapis.com/drive/v3/files/"+asset["id"],params={"alt":"media","supportsAllDrives":"true"},headers={"Authorization":"Bearer "+token},stream=True,timeout=(30,120)) as r:
         if r.status_code!=200: raise RuntimeError("DRIVE_DOWNLOAD_HTTP_"+str(r.status_code))
         with dest.open("wb") as f:
             for data in r.iter_content(8*1024*1024):
                 if not data:continue
                 f.write(data);h.update(data);size+=len(data)
-                if time.monotonic()-last>30:
-                    emit(copy=asset["name"],bytes=size,total=asset["size"]);last=time.monotonic()
+                now=time.monotonic()
+                if now-last>=30 and size<asset["size"]:
+                    copy_progress(asset["name"],size,asset["size"],now-start);last=now
     assert size==asset["size"] and h.hexdigest()==asset["sha256"],"DRIVE_COPY_HASH_MISMATCH"
-    result={"name":asset["name"],"bytes":size,"seconds":round(time.monotonic()-start,2),"sha256":h.hexdigest()}
+    elapsed=time.monotonic()-start
+    copy_progress(asset["name"],size,asset["size"],elapsed,verified=True)
+    result={"name":asset["name"],"bytes":size,"seconds":round(elapsed,2),"sha256":h.hexdigest()}
     emit(drive_verified=result)
     return result
 
