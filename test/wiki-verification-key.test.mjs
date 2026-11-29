@@ -18,7 +18,7 @@ test('translation runtime, build configuration and unknown boundaries invalidate
   assert.notEqual(wikiRuntimeKey(browser.replace('// Keep status presentation separate from the translation session.','// moved boundary'),session,pkg),key);
 });
 test('UI files do not trigger immediate wiki extraction',()=>{
-  const push=workflow.slice(workflow.indexOf('  push:'),workflow.indexOf('concurrency:'));
+  const push=workflow.slice(workflow.indexOf('  push:'),workflow.indexOf('  pull_request:',workflow.indexOf('  push:')));
   assert.doesNotMatch(push,/src\/|package\.json|\.github\/workflows/);
   assert.match(push,/tools\/extract-wiki\.mjs/);
   assert.match(push,/translations\/wiki-fixed\.json/);

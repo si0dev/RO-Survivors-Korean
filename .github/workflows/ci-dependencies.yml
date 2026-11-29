@@ -1,6 +1,16 @@
-name: Prepare reusable CI dependencies
+name: CI environment management
+run-name: CI environment / ${{ github.event_name == 'workflow_dispatch' && inputs.task || 'dependencies' }}
 on:
   workflow_dispatch:
+    inputs:
+      task:
+        description: Task to run
+        type: choice
+        required: true
+        default: dependencies
+        options:
+          - dependencies
+          - colab-sessions
   schedule:
     - cron: '15 1 * * *'
   push:
@@ -16,12 +26,12 @@ on:
       - 'tools/llm/colab-requirements.txt'
 permissions:
   contents: read
-concurrency:
-  group: ci-dependencies-${{ github.ref }}
-  cancel-in-progress: false
 jobs:
   validate:
     if: github.event_name == 'pull_request'
+    concurrency:
+      group: ci-dependencies-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -46,7 +56,10 @@ jobs:
           python tools/llm/pipeline-test.py -v
           node --input-type=module -e 'import {chromium} from "playwright"; const browser=await chromium.launch(); await browser.close()'
   publish:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.task == 'dependencies') }}
+    concurrency:
+      group: ci-dependencies-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -71,3 +84,67 @@ jobs:
         env:
           COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
         run: bash tools/ci-dependencies.sh candidate python
+  query:
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'colab-sessions') || github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Determine whether the combined workflow changed
+        id: changed
+        env:
+          BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != push ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            echo 'run=true' >> "$GITHUB_OUTPUT"
+          elif ! git diff --quiet "$BEFORE" "$GITHUB_SHA" -- .github/workflows/ci-dependencies.yml; then
+            echo 'run=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'run=false' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v6
+        if: steps.changed.outputs.run == 'true'
+        with:
+          python-version: '3.12'
+      - name: Restore python dependencies from release
+        if: steps.changed.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore python
+      - name: Query actual provider assignments without creating or stopping sessions
+        if: steps.changed.outputs.run == 'true'
+        env:
+          COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          export GOOGLE_APPLICATION_CREDENTIALS="$temp/adc.json"
+          export XDG_CONFIG_HOME="$temp/config"
+          python - <<'PY'
+          import os,json
+          data=json.loads(os.environ["COLAB_ADC_JSON"])
+          assert data["type"]=="authorized_user"
+          with open(os.environ["GOOGLE_APPLICATION_CREDENTIALS"],"w") as f:
+              json.dump(data,f)
+          PY
+          unset COLAB_ADC_JSON
+          python - <<'PY'
+          from datetime import datetime,timezone
+          from colab_cli.auth import AuthProvider
+          from colab_cli.common import state
+          state.auth_provider=AuthProvider.ADC
+          try:
+              assignments=state.client.list_assignments()
+              count=len(assignments)
+          except Exception as e:
+              print("COLAB_LIVE_QUERY_FAILED="+type(e).__name__,flush=True)
+              raise SystemExit(1) from None
+          print("COLAB_LIVE_QUERY_UTC="+datetime.now(timezone.utc).isoformat(),flush=True)
+          print("COLAB_LIVE_ACTIVE_ASSIGNMENTS="+str(count),flush=True)
+          PY
