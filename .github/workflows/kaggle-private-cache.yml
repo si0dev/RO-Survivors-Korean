@@ -1,0 +1,67 @@
+name: Kaggle private model cache benchmark
+on:
+  push:
+    branches: [test/kaggle-dual-t4]
+    paths: ['.github/workflows/kaggle-private-cache.yml', 'tools/llm/kaggle_model_cache.py', 'tools/llm/kaggle-cache-submit.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kaggle-dual-t4-smoke
+  cancel-in-progress: false
+jobs:
+  cache:
+    name: 1. Build private model cache (CPU only)
+    if: github.ref == 'refs/heads/test/kaggle-dual-t4'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    outputs:
+      manifest: ${{ steps.build.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check 'kaggle==2.2.5' 'six==1.17.0'
+      - run: |
+          python -m py_compile tools/llm/kaggle_model_cache.py tools/llm/kaggle-cache-submit.py tools/llm/kaggle-smoke-remote.py
+          python tools/llm/kaggle-smoke-regression.py
+      - name: Restore rclone
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore rclone
+      - name: Copy once from Google Drive and persist private Kaggle datasets
+        id: build
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export RO_CACHE_TMP="$(mktemp -d)"
+          trap 'rm -rf "$RO_CACHE_TMP"' EXIT
+          python tools/llm/colab-drive-auth.py
+          python -u tools/llm/kaggle_model_cache.py
+  benchmark:
+    name: 2. Independent cache-only T4 x2 benchmark
+    needs: cache
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check 'kaggle==2.2.5' 'six==1.17.0'
+      - name: Run on saved Kaggle data without Google Drive credentials
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          RO_KAGGLE_CACHE_MANIFEST: ${{ needs.cache.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          test -z "${RCLONE_CONFIG_SECRET:-}"
+          python -u tools/llm/kaggle-cache-submit.py

@@ -1,8 +1,5 @@
 name: Kaggle dual T4 smoke test
 on:
-  push:
-    branches: [test/kaggle-dual-t4]
-    paths: ['.github/workflows/kaggle-dual-t4-smoke.yml', 'tools/llm/kaggle-smoke-*.py']
   workflow_dispatch:
 permissions:
   contents: read

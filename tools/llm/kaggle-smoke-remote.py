@@ -145,38 +145,69 @@ def run():
         time.sleep(10)
     emit(gpus=gpu,gpu_backend=GPU_BACKEND)
     assert len(gpu)==2 and all("T4" in g["name"] for g in gpu.values()),"EXPECTED_TWO_T4"
-    inputs=list(pathlib.Path("/kaggle/input").rglob("ro-drive-ticket.json"))
-    assert len(inputs)==1,"PRIVATE_DRIVE_TICKET_NOT_MOUNTED"
-    ticket=json.loads(inputs[0].read_text());token=ticket.pop("access_token")
-    assert ticket["run_id"]==EXPECTED_RUN,"TICKET_RUN_MISMATCH"
-    assert time.time()<ticket["expires_at"]-600,"DRIVE_TICKET_EXPIRING"
+    cache_mode="EXPECTED_CACHE" in globals()
     base=pathlib.Path("/tmp")
-    assert shutil.disk_usage(base).free>sum(x["size"] for x in ticket["assets"])+4*1024**3,"DISK_SPACE_INSUFFICIENT"
+    if not cache_mode:
+        inputs=list(pathlib.Path("/kaggle/input").rglob("ro-drive-ticket.json"))
+        assert len(inputs)==1,"PRIVATE_DRIVE_TICKET_NOT_MOUNTED"
+        ticket=json.loads(inputs[0].read_text());token=ticket.pop("access_token")
+        assert ticket["run_id"]==EXPECTED_RUN,"TICKET_RUN_MISMATCH"
+        assert time.time()<ticket["expires_at"]-600,"DRIVE_TICKET_EXPIRING"
+        assert shutil.disk_usage(base).free>sum(x["size"] for x in ticket["assets"])+4*1024**3,"DISK_SPACE_INSUFFICIENT"
+    else:
+        assert shutil.disk_usage(base).free>4*1024**3,"DISK_SPACE_INSUFFICIENT"
     result={"run_id":EXPECTED_RUN,"gpus":gpu,"copies":[],"models":[],"rows":[]}
     with tempfile.TemporaryDirectory(prefix="ro-kaggle-",dir=base) as temp:
         root=pathlib.Path(temp);engine=root/"engine";engine.mkdir();paths={}
-        # At most three transfers; archives are unpacked serially only after verification.
-        assets=ticket["assets"]
-        transfer_start=time.monotonic()
-        def transfer(a):
-            p=root/(a["key"]+"-"+a["name"])
-            return copy_drive(a,p,token)
-        with ThreadPoolExecutor(max_workers=3) as copier:
-            jobs=[copier.submit(transfer,a) for a in assets]
-            for f in jobs:
-                result["copies"].append(f.result())
-        result["copy_wall_seconds"]=round(time.monotonic()-transfer_start,3)
-        result["copy_workers"]=3
-        emit(copy_wall_seconds=result["copy_wall_seconds"],copy_workers=3)
-        for a in assets:
-            p=root/(a["key"]+"-"+a["name"])
-            if a["kind"] in ("llama","cudart"):
-                with tarfile.open(p,"r:*") as tf:tf.extractall(engine,filter="data")
-                p.unlink()
-            elif a["kind"]=="model":
-                with p.open("rb") as f:assert f.read(4)==b"GGUF"
-                paths[a["key"]]=p
-        del token,ticket
+        if cache_mode:
+            verify_start=time.monotonic()
+            result.update(cache_mode="kaggle_read_only",copy_wall_seconds=0,copy_workers=0)
+            for m in EXPECTED_CACHE:
+                name="ro-cache-"+m["group"]+".json"
+                found=list(pathlib.Path("/kaggle/input").rglob(name))
+                assert len(found)==1,"KAGGLE_CACHE_MANIFEST_NOT_MOUNTED"
+                manifest=json.loads(found[0].read_text())
+                assert manifest=={k:v for k,v in m.items() if k!="ref"},"KAGGLE_CACHE_MANIFEST_MISMATCH"
+                for a in m["assets"]:
+                    p=found[0].parent/a["file"]
+                    assert p.is_file() and p.stat().st_size==a["size"],"KAGGLE_CACHE_SIZE_MISMATCH"
+                    t=time.monotonic()
+                    print("[캐시 검증 시작] "+a["name"],flush=True)
+                    with p.open("rb") as f:digest=hashlib.file_digest(f,"sha256").hexdigest()
+                    assert digest==a["sha256"],"KAGGLE_CACHE_HASH_MISMATCH"
+                    elapsed=round(time.monotonic()-t,3)
+                    result["copies"].append({"name":a["name"],"bytes":a["size"],"seconds":elapsed,"sha256":digest,"source":"kaggle_input"})
+                    print(f"[캐시 검증 완료] {a['name']} | {elapsed:.2f}초",flush=True)
+                    if a["kind"] in ("llama","cudart"):
+                        with tarfile.open(p,"r:*") as tf:tf.extractall(engine,filter="data")
+                    elif a["kind"]=="model":
+                        with p.open("rb") as f:assert f.read(4)==b"GGUF"
+                        paths[a["key"]]=p
+            result["cache_verify_seconds"]=round(time.monotonic()-verify_start,3)
+            emit(cache_mode=result["cache_mode"],cache_verify_seconds=result["cache_verify_seconds"],external_copy_seconds=0)
+        else:
+            # At most three transfers; archives are unpacked serially only after verification.
+            assets=ticket["assets"]
+            transfer_start=time.monotonic()
+            def transfer(a):
+                p=root/(a["key"]+"-"+a["name"])
+                return copy_drive(a,p,token)
+            with ThreadPoolExecutor(max_workers=3) as copier:
+                jobs=[copier.submit(transfer,a) for a in assets]
+                for f in jobs:
+                    result["copies"].append(f.result())
+            result["copy_wall_seconds"]=round(time.monotonic()-transfer_start,3)
+            result["copy_workers"]=3
+            emit(copy_wall_seconds=result["copy_wall_seconds"],copy_workers=3)
+            for a in assets:
+                p=root/(a["key"]+"-"+a["name"])
+                if a["kind"] in ("llama","cudart"):
+                    with tarfile.open(p,"r:*") as tf:tf.extractall(engine,filter="data")
+                    p.unlink()
+                elif a["kind"]=="model":
+                    with p.open("rb") as f:assert f.read(4)==b"GGUF"
+                    paths[a["key"]]=p
+            del token,ticket
         server=next(engine.rglob("llama-server"));server.chmod(server.stat().st_mode|0o100)
         import pipeline
         pipeline.translate_one=pipeline.contract.translate_one

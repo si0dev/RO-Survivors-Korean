@@ -1,0 +1,136 @@
+"""Submit the smoke test to the existing private notebook, not production."""
+import os,sys,json,pathlib,tempfile,subprocess,configparser,time,hashlib,re,datetime,signal,traceback
+from requests.exceptions import HTTPError
+from kaggle.api.kaggle_api_extended import KaggleApi
+from colab_cache_layout import profile
+ROOT=pathlib.Path(__file__).resolve().parent
+
+def log(s):print(s,flush=True)
+def cmd(*args):
+    return subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True).stdout
+def state(x):
+    return str(getattr(x,"name",x)).lower().rsplit(".",1)[-1]
+def stop(*args):raise InterruptedError("CI_CANCELLED")
+signal.signal(signal.SIGTERM,stop)
+signal.signal(signal.SIGINT,stop)
+def main():
+    assert os.environ.get("KAGGLE_API_TOKEN"),"KAGGLE_API_TOKEN_MISSING"
+    api=KaggleApi();api.authenticate()
+    owner=api.get_config_value(api.CONFIG_NAME_USER)
+    assert owner and re.fullmatch(r"[A-Za-z0-9_-]+",owner),"KAGGLE_OWNER_UNKNOWN"
+    log("KAGGLE_AUTH_OK")
+    matches=[];page_token=None
+    for _ in range(10):
+        response=api.kernels_list_with_response(mine=True,page_size=100,page_token=page_token)
+        for k in response.kernels or []:
+            if k and k.title.strip().casefold()=="ro-survivors-korean":
+                matches.append(k.ref)
+        page_token=response.next_page_token
+        if not page_token:break
+    else:raise RuntimeError("KAGGLE_NOTEBOOK_LIST_INCOMPLETE")
+    assert len(set(matches))==1,"KAGGLE_NOTEBOOK_NOT_UNIQUE_OR_NOT_SAVED"
+    ref=matches[0]
+    assert ref.split("/")[0].casefold()==owner.casefold(),"KAGGLE_NOTEBOOK_OWNER_MISMATCH"
+    log("KAGGLE_NOTEBOOK_FOUND="+ref)
+    log("KAGGLE_PHASE=pull_notebook")
+    run_id=os.environ["GITHUB_RUN_ID"]
+    with tempfile.TemporaryDirectory(prefix="ro-kaggle-ci-") as td:
+        root=pathlib.Path(td);root.chmod(0o700)
+        notebook=root/"notebook";notebook.mkdir()
+        api.kernels_pull(ref,str(notebook),metadata=True)
+        meta=json.loads((notebook/"kernel-metadata.json").read_text())
+        assert meta["id"].lower()==ref.lower() and meta["is_private"] is True,"NOTEBOOK_MUST_BE_PRIVATE"
+        assert meta["kernel_type"]=="notebook","EXPECTED_EXISTING_NOTEBOOK"
+        log("KAGGLE_PHASE=notebook_status")
+        try:
+            st=state(api.kernels_status(ref).status)
+        except Exception as e:
+            # Existing private notebook was successfully pulled above; no saved
+            # run may exist yet (status endpoint 404). A new version is intended.
+            if getattr(getattr(e,"response",None),"status_code",None)!=404:raise
+            st="not_started"
+            log("KAGGLE_NOTEBOOK_STATUS_HTTP_404")
+        log("KAGGLE_NOTEBOOK_STATUS="+st)
+        assert st in ("complete","error","cancelled","canceled","not_started","notstarted","failed","idle"),"NOTEBOOK_NOT_IDLE"
+        # Kaggle returns [""] for an empty source list after dataset deletion.
+        def sources(key):
+            entries=meta.get(key) or []
+            assert isinstance(entries,list) and all(isinstance(v,str) for v in entries),"NOTEBOOK_INVALID_SOURCE_METADATA"
+            return {v.strip() for v in entries if v.strip()}
+        assert not any(sources(k) for k in ("competition_sources","kernel_sources","model_sources")),"NOTEBOOK_HAS_EXISTING_INPUTS"
+        allowed_previous={owner+"/ro-kaggle-drive-test-46222294034",owner+"/ro-kaggle-drive-test-46224041714",owner+"/ro-kaggle-drive-test-46225329721",owner+"/ro-kaggle-drive-test-46229751022"}
+        allowed_previous.add(owner+"/ro-kaggle-drive-test-46236904555")
+        assert all(v in allowed_previous or re.fullmatch(re.escape(owner)+r"/ro-model-cache-(?:index|correct|verify|engine)-[a-f0-9]{16}",v) for v in sources("dataset_sources")),"NOTEBOOK_HAS_UNEXPECTED_DATASET_INPUTS"
+        log("KAGGLE_NOTEBOOK_PRIVATE_DETAIL_CONFIRMED")
+        from kaggle_model_cache import cache_ref,verify_inventory,ready
+        expected=json.loads(os.environ["RO_KAGGLE_CACHE_MANIFEST"])
+        assert len(expected)==4 and {m["group"] for m in expected}=={"index","correct","verify","engine"},"CACHE_GROUPS_INVALID"
+        assets=[]
+        for m in expected:
+            ref_check=cache_ref(owner,{k:v for k,v in m.items() if k!="ref"})
+            assert m["ref"]==ref_check,"CACHE_REF_MISMATCH"
+            ready(api,m["ref"]);verify_inventory(api,m["ref"],m)
+            assets.extend(m["assets"])
+        assert len(assets)==8 and len({a["key"] for a in assets})==8,"CACHE_ASSET_COUNT_INVALID"
+        log("KAGGLE_CACHE_ONLY_READY assets=8 datasets=4 drive_access=disabled")
+        # Embed exact repository source, not credentials, into a notebook cell.
+        modules={name:(ROOT/name).read_text() for name in ("pipeline.py","colab-translate.py","colab-review.py")}
+        bootstrap="import pathlib,sys\np=pathlib.Path('/tmp/ro-kaggle-code');p.mkdir(exist_ok=True)\n"
+        bootstrap+="for name,source in "+repr(modules)+".items():\n    (p/name).write_text(source)\nsys.path.insert(0,str(p))\n"
+        code=bootstrap+"EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\n"+(ROOT/"kaggle-smoke-remote.py").read_text()
+        compile(code,"kaggle-smoke","exec")
+        nb={"nbformat":4,"nbformat_minor":5,"metadata":{"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"}},"cells":[{"cell_type":"code","id":"dual-t4-smoke","metadata":{},"source":code.splitlines(keepends=True),"execution_count":None,"outputs":[]}]}
+        name="dual-t4-smoke.ipynb";(notebook/name).write_text(json.dumps(nb))
+        meta.update(code_file=name,language="python",kernel_type="notebook",is_private=True,enable_gpu=True,enable_tpu=False,enable_internet=False,machine_shape="NvidiaTeslaT4",dataset_sources=[m["ref"] for m in expected],competition_sources=[],kernel_sources=[],model_sources=[])
+        # A pulled notebook carries its old Docker image, which can pin a
+        # CPU image even when the machine shape requests T4 GPUs.
+        old_image=meta.pop("docker_image",None)
+        meta.pop("docker_image_pinning_type",None)
+        log("KAGGLE_PREVIOUS_IMAGE_KIND="+("gpu" if old_image and "gpu" in str(old_image).lower() else "cpu" if old_image and "cpu" in str(old_image).lower() else "other" if old_image else "none"))
+        log("KAGGLE_IMAGE_SELECTION=accelerator_default")
+        (notebook/"kernel-metadata.json").write_text(json.dumps(meta))
+        log("KAGGLE_PHASE=notebook_push")
+        pushed=api.kernels_push(str(notebook),timeout="3600",acc="NvidiaTeslaT4")
+        assert pushed and not pushed.error and pushed.versionNumber and not pushed.invalidDatasetSources,"KAGGLE_PUSH_FAILED"
+        version=int(pushed.versionNumber)
+        log("KAGGLE_SUBMITTED version="+str(version)+" url=https://www.kaggle.com/code/"+ref)
+        version_ref=ref+"/"+str(version)
+        for attempt in range(300):
+            try:
+                s=state(api.kernels_status(version_ref).status)
+            except Exception as e:
+                if attempt>=8 or getattr(getattr(e,"response",None),"status_code",None)!=404:raise
+                s="pending_status_registration"
+            log("KAGGLE_STATUS="+s)
+            if s=="complete":break
+            if s in ("error","failed","cancelled","canceled"):
+                diagnostics=root/"diagnostics";diagnostics.mkdir()
+                try:
+                    api.kernels_output(version_ref,str(diagnostics),file_pattern=r"(?i)(?:^|/)[^/]*\.(?:log|txt)$",force=True,quiet=True)
+                    for p in diagnostics.rglob("*"):
+                        if not p.is_file():continue
+                        body=p.read_text(errors="replace").replace(chr(92)+chr(34),chr(34)).replace(chr(92)+"n","\n")
+                        for m in re.finditer(r'"test_failed"\s*:\s*"([A-Za-z0-9_]{1,100})"',body):
+                            log("KAGGLE_REMOTE_FAILURE="+m.group(1))
+                except Exception as e:log("KAGGLE_DIAGNOSTIC_FETCH_FAILED="+type(e).__name__)
+                raise RuntimeError("KAGGLE_RUN_"+s.upper())
+            time.sleep(15)
+        else:raise RuntimeError("KAGGLE_POLL_TIMEOUT")
+        out=root/"output";out.mkdir()
+        api.kernels_output(version_ref,str(out),file_pattern=r"(^|/)ro-kaggle-report\.json$",force=True,quiet=True)
+        report=json.loads((out/"ro-kaggle-report.json").read_text())
+        assert report["run_id"]==run_id and len(report["copies"])==len(assets) and len(report["models"])==3
+        assert report["overlap_seconds"]>0 and report["input_count"]==len(report["rows"])==200
+        assert report["cache_mode"]=="kaggle_read_only" and report["copy_wall_seconds"]==0,"CACHE_ONLY_TEST_NOT_CONFIRMED"
+        assert len({r["source"] for r in report["rows"]})==200
+        for m in report["models"]:log("MODEL_RESULT="+json.dumps(m,ensure_ascii=False))
+        for c in report["copies"]:log("CACHE_RESULT="+json.dumps(c,ensure_ascii=False))
+        for r in report["rows"]:log("TRANSLATION_RESULT="+json.dumps(r,ensure_ascii=False))
+        log("KAGGLE_TEST_RESULT="+json.dumps({k:report[k] for k in ("benchmark_kind","input_count","elapsed_seconds","copy_wall_seconds","copy_workers","cache_mode","cache_verify_seconds","overlap_seconds","verified","dual_gpu_snapshot","final_gpu_snapshot","stage_metrics","parallel_wall_seconds","parallel_serial_estimate_seconds","status_counts")},ensure_ascii=False))
+if __name__=="__main__":
+    try:main()
+    except Exception as e:
+        code=str(e) if re.fullmatch(r"[A-Z0-9_]+",str(e)) else type(e).__name__
+        status=getattr(getattr(e,"response",None),"status_code",None)
+        log("KAGGLE_SMOKE_FAILED="+code+(" HTTP="+str(status) if isinstance(status,int) else ""))
+        raise SystemExit(1) from None
