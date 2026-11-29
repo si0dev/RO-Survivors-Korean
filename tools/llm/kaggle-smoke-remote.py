@@ -7,9 +7,38 @@ import requests
 def emit(**kw):
     print(json.dumps(kw,ensure_ascii=False),flush=True)
 
+GPU_BACKEND=None
+def smi(fields,kind="gpu"):
+    p=subprocess.run(["nvidia-smi","--query-"+kind+"="+fields,"--format=csv,noheader,nounits"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=20)
+    if p.returncode:
+        raw=(p.stdout+p.stderr).lower()
+        reasons=[k for k,v in {"nvml":"nvml","driver":"driver","no_devices":"no devices","unsupported_field":"not a valid field|invalid field|not supported","permission":"permission"}.items() if re.search(v,raw)]
+        emit(gpu_query_failed=kind,returncode=p.returncode,reasons=reasons)
+        raise RuntimeError("NVIDIA_SMI_QUERY_FAILED")
+    return p.stdout
+
 def gpu_stats():
-    raw=subprocess.check_output(["nvidia-smi","--query-gpu=index,name,uuid,memory.total,memory.used","--format=csv,noheader,nounits"],text=True)
-    return {int(i):{"name":n.strip(),"uuid":u.strip(),"total_mib":int(t),"used_mib":int(m)} for i,n,u,t,m in (x.split(",") for x in raw.strip().splitlines())}
+    global GPU_BACKEND
+    if GPU_BACKEND!="torch":
+        try:
+            raw=smi("index,name,uuid,memory.total,memory.used")
+            result={int(i):{"name":n.strip(),"uuid":u.strip(),"total_mib":int(t),"used_mib":int(m)} for i,n,u,t,m in (x.split(",") for x in raw.strip().splitlines())}
+            if result:
+                GPU_BACKEND="smi"
+                return result
+        except (RuntimeError,ValueError,OSError,subprocess.TimeoutExpired):
+            pass
+    import torch
+    count=torch.cuda.device_count()
+    emit(cuda_device_count=count)
+    if not count:
+        raise RuntimeError("CUDA_GPU_NOT_VISIBLE")
+    GPU_BACKEND="torch"
+    result={}
+    for i in range(count):
+        free,total=torch.cuda.mem_get_info(i)
+        result[i]={"name":torch.cuda.get_device_name(i),"uuid":None,"total_mib":total//1048576,"used_mib":(total-free)//1048576}
+    return result
 
 def copy_drive(asset,dest,token):
     start=time.monotonic();h=hashlib.sha256();size=0;last=0
@@ -32,7 +61,10 @@ class Model:
         self.model=model;self.root=root;self.server=server;self.engine=engine;self.proc=None
     def __enter__(self):
         try:
-            env=dict(os.environ,CUDA_VISIBLE_DEVICES=str(self.gpu),LD_LIBRARY_PATH=":".join(sorted({str(p.parent) for p in self.engine.rglob("*.so*")}))+":"+os.environ.get("LD_LIBRARY_PATH",""))
+            baseline=gpu_stats()[self.gpu]
+            visible=os.environ.get("CUDA_VISIBLE_DEVICES","").split(",")
+            device=baseline["uuid"] or (visible[self.gpu] if self.gpu<len(visible) and visible[self.gpu].strip() else str(self.gpu))
+            env=dict(os.environ,CUDA_VISIBLE_DEVICES=device,LD_LIBRARY_PATH=":".join(sorted({str(p.parent) for p in self.engine.rglob("*.so*")}))+":"+os.environ.get("LD_LIBRARY_PATH",""))
             help_result=subprocess.run([str(self.server),"--help"],env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=45)
             if help_result.returncode:raise RuntimeError("ENGINE_HELP_FAILED")
             cmd=[str(self.server),"-m",str(self.model),"-ngl","all","--load-mode","none","-c","8192","-np","2","--host","127.0.0.1","--port",str(self.port)]
@@ -51,11 +83,19 @@ class Model:
             else:raise RuntimeError("ENGINE_READY_TIMEOUT")
             off=re.findall(r"offloaded\s+(\d+)\s*/\s*(\d+)\s+layers\s+to\s+GPU",self.logpath.read_text(errors="replace"),re.I)
             assert off and off[-1][0]==off[-1][1] and int(off[-1][0])>0,"FULL_GPU_OFFLOAD_UNCONFIRMED"
-            gpu_uuid=gpu_stats()[self.gpu]["uuid"]
-            apps=subprocess.check_output(["nvidia-smi","--query-compute-apps=gpu_uuid,pid,used_gpu_memory","--format=csv,noheader,nounits"],text=True)
-            used=sum(int(m) for u,p,m in (x.split(",") for x in apps.strip().splitlines()) if u.strip()==gpu_uuid and int(p)==self.proc.pid)
+            after=gpu_stats()[self.gpu]
+            used=0;method="process"
+            if after["uuid"]:
+                try:
+                    apps=smi("gpu_uuid,pid,used_gpu_memory","compute-apps")
+                    used=sum(int(m) for u,p,m in (x.split(",") for x in apps.strip().splitlines()) if u.strip()==after["uuid"] and int(p)==self.proc.pid)
+                except (RuntimeError,ValueError,OSError,subprocess.TimeoutExpired):
+                    pass
+            if used<=5500:
+                method="device_memory_delta"
+                used=after["used_mib"]-baseline["used_mib"]
             assert used>5500,"GPU_PROCESS_MEMORY_NOT_VERIFIED"
-            self.info={"model":self.model.name,"gpu":self.gpu,"vram_mib":used,"offloaded_layers":off[-1],"load_seconds":round(time.monotonic()-start,2)}
+            self.info={"model":self.model.name,"gpu":self.gpu,"vram_mib":used,"vram_method":method,"offloaded_layers":off[-1],"load_seconds":round(time.monotonic()-start,2)}
             emit(model_ready=self.info)
             return self
         except BaseException:
@@ -73,7 +113,15 @@ class Model:
 
 def run():
     start=time.monotonic()
-    gpu=gpu_stats();emit(gpus=gpu)
+    emit(phase="gpu_detection")
+    for attempt in range(4):
+        try:
+            gpu=gpu_stats()
+            if len(gpu)==2:break
+        except RuntimeError as e:
+            if str(e)!="CUDA_GPU_NOT_VISIBLE" or attempt==3:raise
+        time.sleep(10)
+    emit(gpus=gpu,gpu_backend=GPU_BACKEND)
     assert len(gpu)==2 and all("T4" in g["name"] for g in gpu.values()),"EXPECTED_TWO_T4"
     inputs=list(pathlib.Path("/kaggle/input").rglob("ro-drive-ticket.json"))
     assert len(inputs)==1,"PRIVATE_DRIVE_TICKET_NOT_MOUNTED"

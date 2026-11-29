@@ -55,7 +55,10 @@ def main():
             log("KAGGLE_NOTEBOOK_STATUS_HTTP_404")
         log("KAGGLE_NOTEBOOK_STATUS="+st)
         assert st in ("complete","error","cancelled","canceled","not_started","notstarted","failed","idle"),"NOTEBOOK_NOT_IDLE"
-        assert not any(meta.get(k) for k in ("competition_sources","kernel_sources","model_sources","dataset_sources")),"NOTEBOOK_HAS_EXISTING_INPUTS"
+        assert not any(meta.get(k) for k in ("competition_sources","kernel_sources","model_sources")),"NOTEBOOK_HAS_EXISTING_INPUTS"
+        allowed_previous={owner+"/ro-kaggle-drive-test-46222294034"}
+        assert set(meta.get("dataset_sources") or []).issubset(allowed_previous),"NOTEBOOK_HAS_UNEXPECTED_DATASET_INPUTS"
+        log("KAGGLE_NOTEBOOK_PRIVATE_DETAIL_CONFIRMED")
         conf=pathlib.Path(os.environ["RO_CACHE_TMP"])/"drive.conf"
         def rc(*args):return cmd("rclone","--config",str(conf),*args)
         def listing(path):return {x["Name"]:x for x in json.loads(rc("lsjson",path,"--files-only"))}
@@ -96,7 +99,7 @@ def main():
                 page_token=response.next_page_token
                 if not page_token:return refs
             raise RuntimeError("KAGGLE_DATASET_LIST_INCOMPLETE")
-        for old_slug in ("ro-kaggle-drive-test-46221870967","ro-kaggle-probe-46222026451"):
+        for old_slug in ("ro-kaggle-drive-test-46221870967","ro-kaggle-probe-46222026451","ro-kaggle-drive-test-46222294034"):
             old_ref=owner+"/"+old_slug
             log("KAGGLE_PHASE=check_previous_dataset "+old_slug)
             if old_ref.casefold() in own_datasets():
@@ -167,7 +170,17 @@ def main():
                     s="pending_status_registration"
                 log("KAGGLE_STATUS="+s)
                 if s=="complete":break
-                if s in ("error","failed","cancelled","canceled"):raise RuntimeError("KAGGLE_RUN_"+s.upper())
+                if s in ("error","failed","cancelled","canceled"):
+                    diagnostics=root/"diagnostics";diagnostics.mkdir()
+                    try:
+                        api.kernels_output(version_ref,str(diagnostics),file_pattern=r"(?i)(?:^|/)[^/]*\.(?:log|txt)$",force=True,quiet=True)
+                        for p in diagnostics.rglob("*"):
+                            if not p.is_file():continue
+                            body=p.read_text(errors="replace").replace(chr(92)+chr(34),chr(34)).replace(chr(92)+"n","\n")
+                            for m in re.finditer(r'"test_failed"\s*:\s*"([A-Za-z0-9_]{1,100})"',body):
+                                log("KAGGLE_REMOTE_FAILURE="+m.group(1))
+                    except Exception as e:log("KAGGLE_DIAGNOSTIC_FETCH_FAILED="+type(e).__name__)
+                    raise RuntimeError("KAGGLE_RUN_"+s.upper())
                 time.sleep(15)
             else:raise RuntimeError("KAGGLE_POLL_TIMEOUT")
             out=root/"output";out.mkdir()
