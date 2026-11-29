@@ -11,7 +11,42 @@ concurrency:
   group: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Run full live audit:')) && 'ro-colab-drive-cache-benchmark' || format('ro-audit-contract-{0}', github.run_id) }}
   cancel-in-progress: false
 jobs:
+  preflight:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Run full live audit:')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write
+    env:
+      RO_CI_REQUIRE_RELEASE: '1'
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Remove only completed failed smoke runs
+        run: python3 tools/cleanup-smoke-failures.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify real GitHub Release Assets restoration without fallback
+        run: |
+          bash tools/ci-dependencies.sh restore python
+          bash tools/ci-dependencies.sh restore browser
+          bash tools/ci-dependencies.sh restore rclone
+      - name: Exercise the restored tools
+        run: |
+          colab --help >/dev/null
+          rclone version
+          node --input-type=module -e 'import {chromium} from "playwright"; const b=await chromium.launch(); await b.close()'
+          echo RELEASE_ASSETS_RESTORE_VERIFIED=3
   contract:
+    needs: preflight
+    if: always() && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -34,10 +69,12 @@ jobs:
           bash test/isolated-adc-worker.sh
           node --test test/llm-update.test.mjs test/llm-live-audit.test.mjs
   inventory:
-    needs: contract
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Run full live audit:')))
+    needs: [contract, preflight]
+    if: needs.preflight.result == 'success' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Run full live audit:')))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      RO_CI_REQUIRE_RELEASE: '1'
     steps:
       - uses: actions/checkout@v4
         with:

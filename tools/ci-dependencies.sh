@@ -116,6 +116,10 @@ if [[ "$mode" == restore ]]; then
   if download && validate; then
     echo "Dependency release hit: $name"
   else
+    if [[ "${RO_CI_REQUIRE_RELEASE:-0}" == 1 ]]; then
+      echo "RELEASE_RESTORE_FAILED=$name"
+      exit 1
+    fi
     echo "Dependency release unavailable or invalid; using upstream pinned bootstrap"
     rm -rf "$payload"; mkdir -p "$payload"
     if [[ "$kind" == python ]]; then version="$baseline"; fi

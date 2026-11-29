@@ -24,6 +24,7 @@ jobs:
     permissions:
       contents: read
     env:
+      RO_CI_REQUIRE_RELEASE: ${{ inputs.mode == 'audit' && '1' || '0' }}
       RO_SESSION_SUFFIX: ${{ inputs.slot }}
       RO_LIVE_AUDIT: ${{ inputs.mode == 'audit' && '1' || '0' }}
     outputs:
