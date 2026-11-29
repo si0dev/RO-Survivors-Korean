@@ -47,6 +47,12 @@ jobs:
                           if p.is_file():
                               body=p.read_text(errors="replace")
                               print("NOTEBOOK_LOG_MARKERS="+str(re.findall(patterns,body,re.I)[-40:]),flush=True)
+                              # Extract only exception names and fixed-format diagnostic markers, including JSON-escaped logs.
+                              normalized=body.replace(chr(92)+chr(34),chr(34)).replace(chr(92)+"n","\n")
+                              for m in re.finditer(r'(?:RuntimeError|AssertionError|ValueError|TypeError|ModuleNotFoundError):\s*([A-Za-z0-9_]{3,100})(?=\s|["\\]|$)',normalized):
+                                  print("REMOTE_EXCEPTION_CODE="+m.group(1),flush=True)
+                              for m in re.finditer(r'"test_failed"\s*:\s*"([A-Za-z0-9_]{1,100})"',normalized):
+                                  print("REMOTE_FAILURE_CODE="+m.group(1),flush=True)
                               for line in body.splitlines():
                                   if re.fullmatch(r'.*\{"test_failed": "[A-Za-z0-9_]+"\}\s*',line):print("REMOTE_FAILURE="+re.search(r'\{"test_failed": "[A-Za-z0-9_]+"\}',line).group(),flush=True)
                   except Exception as e:print("NOTEBOOK_OUTPUT_HTTP="+str(safe_status(e)),flush=True)
