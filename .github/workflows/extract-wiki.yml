@@ -61,10 +61,11 @@ jobs:
           key: wiki-verified-v2-${{ steps.build.outputs.id }}-${{ steps.inputs.outputs.hash }}-${{ hashFiles('src/core.mjs', 'src/language-adapter.mjs', 'tools/extract-wiki.mjs', 'tools/records.mjs', 'tools/build.mjs', 'tools/wiki-verification-key.mjs', 'translations/**', '.github/workflows/extract-wiki.yml') }}
       - if: github.event_name == 'workflow_dispatch' || steps.verified.outputs.cache-hit != 'true'
         run: npm run build
-      - if: github.event_name == 'workflow_dispatch' || steps.verified.outputs.cache-hit != 'true'
-        run: npm install --no-save --package-lock=false playwright@1.56.1
-      - if: github.event_name == 'workflow_dispatch' || steps.verified.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium
+      - name: Restore browser dependencies from release
+        if: github.event_name == 'workflow_dispatch' || steps.verified.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore browser
       - if: github.event_name == 'workflow_dispatch' || steps.verified.outputs.cache-hit != 'true'
         run: node tools/extract-wiki.mjs --verify
       - if: github.event_name == 'workflow_dispatch' || steps.verified.outputs.cache-hit != 'true'
