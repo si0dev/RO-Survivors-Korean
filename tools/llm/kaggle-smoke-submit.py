@@ -17,8 +17,21 @@ def main():
     api=KaggleApi();api.authenticate()
     owner=api.get_config_value(api.CONFIG_NAME_USER)
     assert owner and re.fullmatch(r"[A-Za-z0-9_-]+",owner),"KAGGLE_OWNER_UNKNOWN"
-    ref=owner+"/ro-survivors-korean"
     log("KAGGLE_AUTH_OK")
+    matches=[];page_token=None
+    for _ in range(10):
+        response=api.kernels_list_with_response(mine=True,page_size=100,page_token=page_token)
+        for k in response.kernels or []:
+            if k and k.title.strip().casefold()=="ro-survivors-korean":
+                matches.append(k.ref)
+        page_token=response.next_page_token
+        if not page_token:break
+    else:raise RuntimeError("KAGGLE_NOTEBOOK_LIST_INCOMPLETE")
+    assert len(set(matches))==1,"KAGGLE_NOTEBOOK_NOT_UNIQUE_OR_NOT_SAVED"
+    ref=matches[0]
+    assert ref.split("/")[0].casefold()==owner.casefold(),"KAGGLE_NOTEBOOK_OWNER_MISMATCH"
+    log("KAGGLE_NOTEBOOK_FOUND="+ref)
+    log("KAGGLE_PHASE=pull_notebook")
     run_id=os.environ["GITHUB_RUN_ID"]
     slug="ro-kaggle-drive-test-"+run_id
     ds=owner+"/"+slug
@@ -30,6 +43,7 @@ def main():
         meta=json.loads((notebook/"kernel-metadata.json").read_text())
         assert meta["id"].lower()==ref.lower() and meta["is_private"] is True,"NOTEBOOK_MUST_BE_PRIVATE"
         assert meta["kernel_type"]=="notebook","EXPECTED_EXISTING_NOTEBOOK"
+        log("KAGGLE_PHASE=notebook_status")
         st=state(api.kernels_status(ref).status)
         log("KAGGLE_NOTEBOOK_STATUS="+st)
         assert st in ("complete","error","cancelled","canceled","not_started","notstarted","failed","idle"),"NOTEBOOK_NOT_IDLE"
@@ -129,5 +143,6 @@ if __name__=="__main__":
     try:main()
     except Exception as e:
         code=str(e) if re.fullmatch(r"[A-Z0-9_]+",str(e)) else type(e).__name__
-        log("KAGGLE_SMOKE_FAILED="+code)
+        status=getattr(getattr(e,"response",None),"status_code",None)
+        log("KAGGLE_SMOKE_FAILED="+code+(" HTTP="+str(status) if isinstance(status,int) else ""))
         raise SystemExit(1) from None
