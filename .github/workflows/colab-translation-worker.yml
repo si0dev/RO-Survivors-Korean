@@ -30,16 +30,16 @@ jobs:
     outputs:
       availability: ${{ steps.allocate.outputs.availability }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: ro-translation-input
           path: ${{ runner.temp }}/translation-input
@@ -106,7 +106,7 @@ jobs:
       - name: Report actual audit results including incomplete batches
         if: always() && steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'audit'
         run: node tools/llm/live-audit.mjs summarize "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/live-audit-result"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update'
         with:
           name: ro-translation-result

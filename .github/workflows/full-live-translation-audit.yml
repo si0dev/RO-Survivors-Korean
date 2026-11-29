@@ -22,15 +22,15 @@ jobs:
       RO_CI_REQUIRE_RELEASE: '1'
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - name: Remove only completed failed smoke runs
         run: python3 tools/cleanup-smoke-failures.py
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Verify real GitHub Release Assets restoration without fallback
@@ -50,11 +50,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Restore python dependencies from release
@@ -76,10 +76,10 @@ jobs:
     env:
       RO_CI_REQUIRE_RELEASE: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
       - name: Restore browser dependencies from release
@@ -97,7 +97,7 @@ jobs:
           AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: |
           node tools/llm/live-audit.mjs prepare "$RUNNER_TEMP/live-audit-source" "$RUNNER_TEMP/live-audit-input"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ro-translation-input
           path: ${{ runner.temp }}/live-audit-input/
