@@ -34,9 +34,11 @@ def main():
     log("KAGGLE_NOTEBOOK_FOUND="+ref)
     log("KAGGLE_PHASE=pull_notebook")
     run_id=os.environ["GITHUB_RUN_ID"]
+    load_only=os.environ.get("RO_KAGGLE_LOAD_ONLY","0")=="1"
     resume_version=os.environ.get("RO_KAGGLE_RESUME_VERSION","")
     resume_run=os.environ.get("RO_KAGGLE_RESUME_RUN_ID","")
     assert bool(resume_version)==bool(resume_run),"RESUME_ID_PAIR_REQUIRED"
+    assert not (load_only and resume_version),"LOAD_BENCHMARK_REQUIRES_NEW_VERSION"
     if resume_version:
         assert resume_version.isdecimal() and resume_run.isdecimal(),"RESUME_ID_INVALID"
     poll_limit=int(os.environ.get("RO_KAGGLE_POLL_ATTEMPTS","300"))
@@ -124,11 +126,18 @@ def main():
             run_id=resume_run
             log("KAGGLE_RESUMED version="+resume_version+" original_run="+run_id)
         else:
-            # Embed exact repository source, not credentials, into a notebook cell.
-            modules={name:(ROOT/name).read_text() for name in ("pipeline.py","colab-translate.py","colab-review.py")}
-            bootstrap="import pathlib,sys\np=pathlib.Path('/tmp/ro-kaggle-code');p.mkdir(exist_ok=True)\n"
-            bootstrap+="for name,source in "+repr(modules)+".items():\n    (p/name).write_text(source)\nsys.path.insert(0,str(p))\n"
-            code=bootstrap+"EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\nCACHE_LOAD_MODE="+repr(load_mode)+"\n"+(ROOT/"kaggle-smoke-remote.py").read_text()
+            if load_only:
+                # Reuse the exact tested GPU loader, without importing the translation pipeline.
+                shared=(ROOT/"kaggle-smoke-remote.py").read_text()
+                helpers,sep,_=shared.partition("\ndef run():\n")
+                assert sep and "class Model:" in helpers,"GPU_LOADER_SOURCE_INVALID"
+                code="EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\n"+helpers+"\n"+(ROOT/"kaggle-load-benchmark-remote.py").read_text()
+            else:
+                # Embed exact repository source, not credentials, into a notebook cell.
+                modules={name:(ROOT/name).read_text() for name in ("pipeline.py","colab-translate.py","colab-review.py")}
+                bootstrap="import pathlib,sys\np=pathlib.Path('/tmp/ro-kaggle-code');p.mkdir(exist_ok=True)\n"
+                bootstrap+="for name,source in "+repr(modules)+".items():\n    (p/name).write_text(source)\nsys.path.insert(0,str(p))\n"
+                code=bootstrap+"EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\nCACHE_LOAD_MODE="+repr(load_mode)+"\n"+(ROOT/"kaggle-smoke-remote.py").read_text()
             compile(code,"kaggle-smoke","exec")
             nb={"nbformat":4,"nbformat_minor":5,"metadata":{"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"}},"cells":[{"cell_type":"code","id":"dual-t4-smoke","metadata":{},"source":code.splitlines(keepends=True),"execution_count":None,"outputs":[]}]}
             name="dual-t4-smoke.ipynb";(notebook/name).write_text(json.dumps(nb))
@@ -180,6 +189,24 @@ def main():
             log("KAGGLE_REMOTE_PENDING="+version_ref+" original_run="+run_id)
             raise RuntimeError("KAGGLE_POLL_TIMEOUT_REMOTE_RETAINED")
         out=root/"output";out.mkdir()
+        if load_only:
+            api.kernels_output(version_ref,str(out),file_pattern=r"(^|/)ro-kaggle-load-report\.json$",force=True,quiet=True)
+            report=json.loads((out/"ro-kaggle-load-report.json").read_text())
+            assert report["run_id"]==run_id and report["kind"]=="local_copy_and_gpu_load_only","LOAD_REPORT_INVALID"
+            assert report["inference_requests"]==0 and [r["workers"] for r in report["rounds"]]==[3,1],"LOAD_BENCHMARK_SCOPE_INVALID"
+            expected_models={a["key"]:a for a in assets if a["kind"]=="model"}
+            assert set(expected_models)=={"index","correct","verify"}
+            for r in report["rounds"]:
+                assert len(r["copies"])==len(r["models"])==3 and set(c["key"] for c in r["copies"])==set(expected_models)
+                assert r["copy_wall_seconds"]>0 and r["load_wall_seconds"]>0
+                for c in r["copies"]:
+                    a=expected_models[c["key"]]
+                    assert c["sha256"]==a["sha256"] and c["bytes"]==a["size"],"COPY_VERIFICATION_FAILED"
+                assert [m["gpu"] for m in r["models"]]==[0,1,0]
+                assert all(m["offloaded_layers"][0]==m["offloaded_layers"][1] and m["vram_mib"]>5500 for m in r["models"])
+                log("LOAD_BENCHMARK_ROUND="+json.dumps(r,ensure_ascii=False))
+            log("LOAD_BENCHMARK_RESULT="+json.dumps(report,ensure_ascii=False))
+            return
         api.kernels_output(version_ref,str(out),file_pattern=r"(^|/)ro-kaggle-report\.json$",force=True,quiet=True)
         report=json.loads((out/"ro-kaggle-report.json").read_text())
         assert report["run_id"]==run_id and len(report["copies"])==len(assets) and len(report["models"])==3
