@@ -34,6 +34,13 @@ def main():
     log("KAGGLE_NOTEBOOK_FOUND="+ref)
     log("KAGGLE_PHASE=pull_notebook")
     run_id=os.environ["GITHUB_RUN_ID"]
+    resume_version=os.environ.get("RO_KAGGLE_RESUME_VERSION","")
+    resume_run=os.environ.get("RO_KAGGLE_RESUME_RUN_ID","")
+    assert bool(resume_version)==bool(resume_run),"RESUME_ID_PAIR_REQUIRED"
+    if resume_version:
+        assert resume_version.isdecimal() and resume_run.isdecimal(),"RESUME_ID_INVALID"
+    poll_limit=int(os.environ.get("RO_KAGGLE_POLL_ATTEMPTS","300"))
+    assert 1<=poll_limit<=600,"POLL_LIMIT_INVALID"
     with tempfile.TemporaryDirectory(prefix="ro-kaggle-ci-") as td:
         root=pathlib.Path(td);root.chmod(0o700)
         notebook=root/"notebook";notebook.mkdir()
@@ -51,7 +58,20 @@ def main():
             st="not_started"
             log("KAGGLE_NOTEBOOK_STATUS_HTTP_404")
         log("KAGGLE_NOTEBOOK_STATUS="+st)
-        assert st in ("complete","error","cancelled","canceled","cancel_acknowledged","not_started","notstarted","failed","idle"),"NOTEBOOK_NOT_IDLE"
+        idle_states=("complete","error","cancelled","canceled","cancel_acknowledged","not_started","notstarted","failed","idle")
+        if not resume_version:
+            assert st in idle_states,"NOTEBOOK_NOT_IDLE"
+        else:
+            # Resume only an explicitly identified version. Never submit another
+            # version while an existing run is queued or running.
+            prior=state(api.kernels_status(ref+"/"+resume_version).status)
+            log("KAGGLE_RESUME_STATUS="+prior)
+            if prior in ("cancelled","canceled","cancel_acknowledged"):
+                assert st in idle_states,"NOTEBOOK_NOT_IDLE"
+                log("KAGGLE_RESUME_CANCELLED_NEW_SUBMISSION")
+                resume_version="";resume_run=""
+            else:
+                assert prior in ("queued","running","complete","initializing","pending","starting","submitted"),"KAGGLE_RESUME_UNEXPECTED_STATUS"
         # Kaggle returns [""] for an empty source list after dataset deletion.
         def sources(key):
             entries=meta.get(key) or []
@@ -95,29 +115,36 @@ def main():
             assets.extend(m["assets"])
         assert len(assets)==8 and len({a["key"] for a in assets})==8,"CACHE_ASSET_COUNT_INVALID"
         log("KAGGLE_CACHE_ONLY_READY assets=8 datasets=4 drive_access=disabled")
-        # Embed exact repository source, not credentials, into a notebook cell.
-        modules={name:(ROOT/name).read_text() for name in ("pipeline.py","colab-translate.py","colab-review.py")}
-        bootstrap="import pathlib,sys\np=pathlib.Path('/tmp/ro-kaggle-code');p.mkdir(exist_ok=True)\n"
-        bootstrap+="for name,source in "+repr(modules)+".items():\n    (p/name).write_text(source)\nsys.path.insert(0,str(p))\n"
-        code=bootstrap+"EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\nCACHE_LOAD_MODE="+repr(load_mode)+"\n"+(ROOT/"kaggle-smoke-remote.py").read_text()
-        compile(code,"kaggle-smoke","exec")
-        nb={"nbformat":4,"nbformat_minor":5,"metadata":{"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"}},"cells":[{"cell_type":"code","id":"dual-t4-smoke","metadata":{},"source":code.splitlines(keepends=True),"execution_count":None,"outputs":[]}]}
-        name="dual-t4-smoke.ipynb";(notebook/name).write_text(json.dumps(nb))
-        meta.update(code_file=name,language="python",kernel_type="notebook",is_private=True,enable_gpu=True,enable_tpu=False,enable_internet=False,machine_shape="NvidiaTeslaT4",dataset_sources=[m["ref"] for m in expected],competition_sources=[],kernel_sources=[],model_sources=[])
-        # A pulled notebook carries its old Docker image, which can pin a
-        # CPU image even when the machine shape requests T4 GPUs.
-        old_image=meta.pop("docker_image",None)
-        meta.pop("docker_image_pinning_type",None)
-        log("KAGGLE_PREVIOUS_IMAGE_KIND="+("gpu" if old_image and "gpu" in str(old_image).lower() else "cpu" if old_image and "cpu" in str(old_image).lower() else "other" if old_image else "none"))
-        log("KAGGLE_IMAGE_SELECTION=accelerator_default")
-        (notebook/"kernel-metadata.json").write_text(json.dumps(meta))
-        log("KAGGLE_PHASE=notebook_push")
-        pushed=api.kernels_push(str(notebook),timeout="3600",acc="NvidiaTeslaT4")
-        assert pushed and not pushed.error and pushed.versionNumber and not pushed.invalidDatasetSources,"KAGGLE_PUSH_FAILED"
-        version=int(pushed.versionNumber)
-        log("KAGGLE_SUBMITTED version="+str(version)+" url=https://www.kaggle.com/code/"+ref)
-        version_ref=ref+"/"+str(version)
-        for attempt in range(300):
+        if resume_version:
+            version_ref=ref+"/"+resume_version
+            # Version 9 was submitted by the specified earlier GitHub run.
+            # Validate that its report belongs to that run, not this observer.
+            run_id=resume_run
+            log("KAGGLE_RESUMED version="+resume_version+" original_run="+run_id)
+        else:
+            # Embed exact repository source, not credentials, into a notebook cell.
+            modules={name:(ROOT/name).read_text() for name in ("pipeline.py","colab-translate.py","colab-review.py")}
+            bootstrap="import pathlib,sys\np=pathlib.Path('/tmp/ro-kaggle-code');p.mkdir(exist_ok=True)\n"
+            bootstrap+="for name,source in "+repr(modules)+".items():\n    (p/name).write_text(source)\nsys.path.insert(0,str(p))\n"
+            code=bootstrap+"EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\nCACHE_LOAD_MODE="+repr(load_mode)+"\n"+(ROOT/"kaggle-smoke-remote.py").read_text()
+            compile(code,"kaggle-smoke","exec")
+            nb={"nbformat":4,"nbformat_minor":5,"metadata":{"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"}},"cells":[{"cell_type":"code","id":"dual-t4-smoke","metadata":{},"source":code.splitlines(keepends=True),"execution_count":None,"outputs":[]}]}
+            name="dual-t4-smoke.ipynb";(notebook/name).write_text(json.dumps(nb))
+            meta.update(code_file=name,language="python",kernel_type="notebook",is_private=True,enable_gpu=True,enable_tpu=False,enable_internet=False,machine_shape="NvidiaTeslaT4",dataset_sources=[m["ref"] for m in expected],competition_sources=[],kernel_sources=[],model_sources=[])
+            # A pulled notebook carries its old Docker image, which can pin a
+            # CPU image even when the machine shape requests T4 GPUs.
+            old_image=meta.pop("docker_image",None)
+            meta.pop("docker_image_pinning_type",None)
+            log("KAGGLE_PREVIOUS_IMAGE_KIND="+("gpu" if old_image and "gpu" in str(old_image).lower() else "cpu" if old_image and "cpu" in str(old_image).lower() else "other" if old_image else "none"))
+            log("KAGGLE_IMAGE_SELECTION=accelerator_default")
+            (notebook/"kernel-metadata.json").write_text(json.dumps(meta))
+            log("KAGGLE_PHASE=notebook_push")
+            pushed=api.kernels_push(str(notebook),timeout="3600",acc="NvidiaTeslaT4")
+            assert pushed and not pushed.error and pushed.versionNumber and not pushed.invalidDatasetSources,"KAGGLE_PUSH_FAILED"
+            version=int(pushed.versionNumber)
+            log("KAGGLE_SUBMITTED version="+str(version)+" url=https://www.kaggle.com/code/"+ref)
+            version_ref=ref+"/"+str(version)
+        for attempt in range(poll_limit):
             try:
                 s=state(api.kernels_status(version_ref).status)
             except Exception as e:
@@ -137,7 +164,12 @@ def main():
                 except Exception as e:log("KAGGLE_DIAGNOSTIC_FETCH_FAILED="+type(e).__name__)
                 raise RuntimeError("KAGGLE_RUN_"+s.upper())
             time.sleep(15)
-        else:raise RuntimeError("KAGGLE_POLL_TIMEOUT")
+        else:
+            # The official CLI has no supported cancel operation for an individual
+            # version. Preserve the reference for recovery instead of deleting
+            # the notebook or submitting a duplicate.
+            log("KAGGLE_REMOTE_PENDING="+version_ref+" original_run="+run_id)
+            raise RuntimeError("KAGGLE_POLL_TIMEOUT_REMOTE_RETAINED")
         out=root/"output";out.mkdir()
         api.kernels_output(version_ref,str(out),file_pattern=r"(^|/)ro-kaggle-report\.json$",force=True,quiet=True)
         report=json.loads((out/"ro-kaggle-report.json").read_text())

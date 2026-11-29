@@ -1,5 +1,5 @@
 name: Kaggle local disk cache benchmark
-# Retry local benchmark after second allocation cancellation; reuse existing datasets.
+# Recover the outstanding version rather than submitting another GPU request.
 on:
   push:
     branches: [test/kaggle-dual-t4]
@@ -14,7 +14,7 @@ jobs:
   benchmark:
     if: github.ref == 'refs/heads/test/kaggle-dual-t4'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 165
     steps:
       - uses: actions/checkout@v5
         with:
@@ -31,6 +31,9 @@ jobs:
         env:
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
           RO_KAGGLE_CACHE_MODE: local
+          RO_KAGGLE_RESUME_VERSION: '9'
+          RO_KAGGLE_RESUME_RUN_ID: '46249839535'
+          RO_KAGGLE_POLL_ATTEMPTS: '600'
           RO_KAGGLE_CACHE_REFS: '{"index":"ro-model-cache-index-7632129987aeab51","correct":"ro-model-cache-correct-7ec57c284e754dc5","verify":"ro-model-cache-verify-8b476883362d33e5","engine":"ro-model-cache-engine-3922428256e12f1f"}'
         run: |
           set -euo pipefail
