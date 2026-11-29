@@ -7,11 +7,26 @@ on:
     paths: ['.github/workflows/kaggle-live-status.yml']
 permissions:
   contents: read
+  actions: write
 jobs:
   query:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
+      - name: Cancel only local benchmark 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          id=46257902643
+          info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id")
+          test "$(jq -r .name <<< "$info")" = "Kaggle local disk cache benchmark"
+          test "$(jq -r .head_branch <<< "$info")" = "test/kaggle-dual-t4"
+          test "$(jq -r .head_sha <<< "$info")" = "233e37867ace5d71cb24f93f851dc57234bae800"
+          if test "$(jq -r .status <<< "$info")" != completed; then
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel"
+            echo "CI_CANCEL_REQUESTED=$id"
+          fi
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -110,18 +125,20 @@ jobs:
           except Exception as e:print("ACCOUNT_SCAN_ERROR="+type(e).__name__,flush=True)
           try:
               with api.build_kaggle_client() as client:
-                  methods=[k for k in dir(client.kernels.kernels_api_client) if not k.startswith("_") and any(x in k.lower() for x in ("session","quota","accelerator","cancel","queue"))]
-                  print("KAGGLE_SDK_DIAGNOSTIC_METHODS="+json.dumps(methods),flush=True)
                   import inspect,typing
-                  fn=client.kernels.kernels_api_client.cancel_kernel_session
-                  print("CANCEL_SIGNATURE="+str(inspect.signature(fn)),flush=True)
-                  hints=typing.get_type_hints(fn)
-                  for name,typ in hints.items():
-                      if name=="return":continue
-                      print("CANCEL_REQUEST_TYPE="+str(typ),flush=True)
-                      print("CANCEL_REQUEST_FIELDS="+json.dumps(sorted(k for k in dir(typ()) if not k.startswith("_") and not callable(getattr(typ(),k,None)))),flush=True)
-                  # Confirm the exact cancellation request contract before calling.
-                  print("CANCEL_METHOD_SOURCE="+inspect.getsource(fn),flush=True)
+                  kc=client.kernels.kernels_api_client
+                  print("SDK_METHOD_NAMES="+json.dumps([k for k in dir(kc) if not k.startswith("_")]),flush=True)
+                  for k in dir(kc):
+                      if k.startswith("_") or not any(t in k for t in ("get_kernel","list_kernel","pull_kernel")):continue
+                      fn=getattr(kc,k)
+                      if not callable(fn):continue
+                      try:
+                          hints=typing.get_type_hints(fn)
+                          print("SDK_METHOD="+k+" "+str(inspect.signature(fn)),flush=True)
+                          for n,typ in hints.items():
+                              if n!="return" and isinstance(typ,type):
+                                  print("SDK_REQUEST_FIELDS="+k+" "+json.dumps([f for f in dir(typ()) if not f.startswith("_") and not callable(getattr(typ(),f,None))]),flush=True)
+                      except Exception as e:print("SDK_CONTRACT_ERROR="+k+" "+type(e).__name__,flush=True)
           except Exception as e:print("SDK_INSPECTION_ERROR="+type(e).__name__,flush=True)
           try:
               q=api.quota_view().gpu_quota
