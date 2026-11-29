@@ -1,4 +1,5 @@
 name: Kaggle live status probe
+# Read-only refresh for local disk benchmark.
 on:
   push:
     branches: [test/kaggle-dual-t4]
