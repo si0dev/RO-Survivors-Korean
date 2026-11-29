@@ -1,4 +1,5 @@
 name: Kaggle live status probe
+# Check remote session after local benchmark 3 polling timeout.
 # Read-only refresh for local disk benchmark.
 on:
   push:
