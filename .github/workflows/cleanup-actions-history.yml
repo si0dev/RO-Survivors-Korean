@@ -228,11 +228,14 @@ jobs:
                   continue
               # Fail closed on a branch change, restored workflow, or newly
               # active/retained-branch execution. Never touch live histories.
-              if branches() != refs:
-                  raise RuntimeError("Branch refs changed; retry cleanup")
+              latest_refs = branches()
+              if latest_refs["main"] != refs["main"]:
+                  paths = default_paths(latest_refs["main"])
+              refs = latest_refs
               current = scan()
-              if old["workflow_id"] in protected(current, refs):
-                  raise RuntimeError("Retired workflow has a new protected run")
+              if old["path"] in paths or old["workflow_id"] in protected(current, refs):
+                  print(f"Preserving newly protected workflow: {old['path']}", flush=True)
+                  continue
               fresh = current.get(rid)
               if fresh is None:
                   continue
@@ -242,7 +245,15 @@ jobs:
               deleted += 1
               print(f"Deleted {rid}: {old['path']}", flush=True)
               time.sleep(1)
-          remaining = [r for r in scan().values() if r["id"] in {t["id"] for t in targets}]
+          final_refs = branches()
+          final_paths = default_paths(final_refs["main"])
+          final_runs = scan()
+          final_blocked = protected(final_runs, final_refs)
+          remaining = [r for r in final_runs.values()
+                       if retired.get(r["workflow_id"]) == r["path"]
+                       and r["workflow_id"] not in final_blocked
+                       and r["path"] not in final_paths
+                       and r["status"] == "completed"]
           summary = f"Retired candidates: {len(targets)} | Deleted: {deleted} | Remaining: {len(remaining)} | Dry run: {dry}"
           print(summary, flush=True)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
