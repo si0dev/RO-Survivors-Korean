@@ -1,0 +1,133 @@
+"""Submit the smoke test to the existing private notebook, not production."""
+import os,sys,json,pathlib,tempfile,subprocess,configparser,time,hashlib,re,datetime,signal
+from kaggle.api.kaggle_api_extended import KaggleApi
+from colab_cache_layout import profile
+ROOT=pathlib.Path(__file__).resolve().parent
+
+def log(s):print(s,flush=True)
+def cmd(*args):
+    return subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True).stdout
+def state(x):
+    return str(getattr(x,"name",x)).lower().rsplit(".",1)[-1]
+def stop(*args):raise InterruptedError("CI_CANCELLED")
+signal.signal(signal.SIGTERM,stop)
+signal.signal(signal.SIGINT,stop)
+def main():
+    assert os.environ.get("KAGGLE_API_TOKEN"),"KAGGLE_API_TOKEN_MISSING"
+    api=KaggleApi();api.authenticate()
+    owner=api.get_config_value(api.CONFIG_NAME_USER)
+    assert owner and re.fullmatch(r"[A-Za-z0-9_-]+",owner),"KAGGLE_OWNER_UNKNOWN"
+    ref=owner+"/ro-survivors-korean"
+    log("KAGGLE_AUTH_OK")
+    run_id=os.environ["GITHUB_RUN_ID"]
+    slug="ro-kaggle-drive-test-"+run_id
+    ds=owner+"/"+slug
+    created=False
+    with tempfile.TemporaryDirectory(prefix="ro-kaggle-ci-") as td:
+        root=pathlib.Path(td);root.chmod(0o700)
+        notebook=root/"notebook";notebook.mkdir()
+        api.kernels_pull(ref,str(notebook),metadata=True)
+        meta=json.loads((notebook/"kernel-metadata.json").read_text())
+        assert meta["id"].lower()==ref.lower() and meta["is_private"] is True,"NOTEBOOK_MUST_BE_PRIVATE"
+        assert meta["kernel_type"]=="notebook","EXPECTED_EXISTING_NOTEBOOK"
+        st=state(api.kernels_status(ref).status)
+        log("KAGGLE_NOTEBOOK_STATUS="+st)
+        assert st in ("complete","error","cancelled","canceled","not_started","notstarted","failed","idle"),"NOTEBOOK_NOT_IDLE"
+        assert not any(meta.get(k) for k in ("competition_sources","kernel_sources","model_sources","dataset_sources")),"NOTEBOOK_HAS_EXISTING_INPUTS"
+        conf=pathlib.Path(os.environ["RO_CACHE_TMP"])/"drive.conf"
+        def rc(*args):return cmd("rclone","--config",str(conf),*args)
+        def listing(path):return {x["Name"]:x for x in json.loads(rc("lsjson",path,"--files-only"))}
+        profiles=json.loads((ROOT/"colab-profiles.json").read_text())
+        assets=[];seen={}
+        for key,row in zip(("index","correct","verify"),profiles):
+            spec=profile(row["profile"])
+            remote=spec["model_remote"];items=listing(remote)
+            raw=rc("cat",remote+"/manifest.json")
+            d=json.loads(raw)
+            assert d["schema"]==2 and d["repo"]==spec["repo"] and d["engine"]==spec["engine"]
+            assert {e["kind"] for e in d["files"]}=={"model","llama","cudart"} and len(d["files"])==3
+            manifest=items["manifest.json"]
+            assets.append({"key":key+"-manifest","kind":"manifest","name":"manifest.json","id":manifest["ID"],"size":len(raw),"sha256":hashlib.sha256(raw).hexdigest()})
+            for e in d["files"]:
+                kind=e["kind"];name=e["name"]
+                assert pathlib.PurePath(name).name==name and re.fullmatch(r"[0-9a-f]{64}",e["sha256"])
+                if kind=="model":
+                    assert name==spec["filename"] and e["size"]>=spec["min_bytes"]
+                    item=items[name];asset_key=key
+                else:
+                    item=listing(spec["engine_remote"])[name];asset_key=kind
+                    if kind in seen:
+                        assert seen[kind]==(name,e["size"],e["sha256"],item["ID"])
+                        continue
+                    seen[kind]=(name,e["size"],e["sha256"],item["ID"])
+                assert item["Size"]==e["size"] and item["ID"]
+                assets.append({**e,"id":item["ID"],"key":asset_key})
+        log("DRIVE_CACHE_PREFLIGHT_OK assets="+str(len(assets)))
+        # Refresh immediately before handoff; only the expiring access token
+        # is transferred, never the OAuth client secret or refresh token.
+        cmd(sys.executable,str(ROOT/"colab-drive-auth.py"))
+        cfg=configparser.ConfigParser(interpolation=None);cfg.read(conf)
+        token=json.loads(cfg["rocache"]["token"])
+        expiry=datetime.datetime.fromisoformat(token["expiry"].replace("Z","+00:00")).timestamp()
+        assert expiry>time.time()+2700,"DRIVE_TOKEN_LIFETIME"
+        ddir=root/"ticket";ddir.mkdir(mode=0o700)
+        ticket=ddir/"ro-drive-ticket.json"
+        ticket.write_text(json.dumps({"run_id":run_id,"access_token":token["access_token"],"expires_at":expiry,"assets":assets}))
+        ticket.chmod(0o600)
+        del token,cfg
+        (ddir/"dataset-metadata.json").write_text(json.dumps({"id":ds,"title":"RO temporary Drive test "+run_id,"licenses":[{"name":"other"}]}))
+        try:
+            # Unique private dataset, removed in finally. No credential in notebook source.
+            response=api.dataset_create_new(str(ddir),public=False,quiet=True,convert_to_csv=False)
+            assert state(response.status)=="ok","KAGGLE_PRIVATE_DATASET_CREATE_FAILED"
+            created=True
+            ticket.unlink()
+            for _ in range(36):
+                s=state(api.dataset_status(ds))
+                if s=="ready":break
+                if s in ("error","failed"):raise RuntimeError("KAGGLE_DATASET_FAILED")
+                time.sleep(5)
+            else:raise RuntimeError("KAGGLE_DATASET_TIMEOUT")
+            log("PRIVATE_DRIVE_TICKET_READY")
+            # Embed exact repository source, not credentials, into a notebook cell.
+            modules={name:(ROOT/name).read_text() for name in ("pipeline.py","colab-translate.py","colab-review.py")}
+            bootstrap="import pathlib,sys\np=pathlib.Path('/tmp/ro-kaggle-code');p.mkdir(exist_ok=True)\n"
+            bootstrap+="for name,source in "+repr(modules)+".items():\n    (p/name).write_text(source)\nsys.path.insert(0,str(p))\n"
+            code=bootstrap+"EXPECTED_RUN="+repr(run_id)+"\n"+(ROOT/"kaggle-smoke-remote.py").read_text()
+            compile(code,"kaggle-smoke","exec")
+            nb={"nbformat":4,"nbformat_minor":5,"metadata":{"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"}},"cells":[{"cell_type":"code","id":"dual-t4-smoke","metadata":{},"source":code.splitlines(keepends=True),"execution_count":None,"outputs":[]}]}
+            name="dual-t4-smoke.ipynb";(notebook/name).write_text(json.dumps(nb))
+            meta.update(code_file=name,language="python",kernel_type="notebook",is_private=True,enable_gpu=True,enable_tpu=False,enable_internet=True,machine_shape="NvidiaTeslaT4",dataset_sources=[ds],competition_sources=[],kernel_sources=[],model_sources=[])
+            (notebook/"kernel-metadata.json").write_text(json.dumps(meta))
+            pushed=api.kernels_push(str(notebook),timeout="1800",acc="NvidiaTeslaT4")
+            assert pushed and not pushed.error and pushed.versionNumber and not pushed.invalidDatasetSources,"KAGGLE_PUSH_FAILED"
+            version=int(pushed.versionNumber)
+            log("KAGGLE_SUBMITTED version="+str(version)+" url=https://www.kaggle.com/code/"+ref)
+            version_ref=ref+"/"+str(version)
+            for _ in range(150):
+                s=state(api.kernels_status(version_ref).status)
+                log("KAGGLE_STATUS="+s)
+                if s=="complete":break
+                if s in ("error","failed","cancelled","canceled"):raise RuntimeError("KAGGLE_RUN_"+s.upper())
+                time.sleep(15)
+            else:raise RuntimeError("KAGGLE_POLL_TIMEOUT")
+            out=root/"output";out.mkdir()
+            api.kernels_output(version_ref,str(out),file_pattern=r"(^|/)ro-kaggle-report\.json$",force=True,quiet=True)
+            report=json.loads((out/"ro-kaggle-report.json").read_text())
+            assert report["run_id"]==run_id and len(report["copies"])==len(assets) and len(report["models"])==3
+            assert report["overlap_seconds"]>0 and len(report["rows"])==12
+            for m in report["models"]:log("MODEL_RESULT="+json.dumps(m,ensure_ascii=False))
+            for c in report["copies"]:log("DRIVE_RESULT="+json.dumps(c,ensure_ascii=False))
+            for r in report["rows"]:log("TRANSLATION_RESULT="+json.dumps(r,ensure_ascii=False))
+            log("KAGGLE_TEST_RESULT="+json.dumps({k:report[k] for k in ("elapsed_seconds","overlap_seconds","verified","dual_gpu_snapshot","final_gpu_snapshot")},ensure_ascii=False))
+        finally:
+            if created:
+                # Deletion is restricted to the unique per-run private dataset.
+                api.dataset_delete(owner,slug,no_confirm=True)
+                log("PRIVATE_DRIVE_TICKET_DELETED")
+if __name__=="__main__":
+    try:main()
+    except Exception as e:
+        code=str(e) if re.fullmatch(r"[A-Z0-9_]+",str(e)) else type(e).__name__
+        log("KAGGLE_SMOKE_FAILED="+code)
+        raise SystemExit(1) from None
