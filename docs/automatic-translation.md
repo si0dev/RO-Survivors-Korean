@@ -17,7 +17,11 @@ does not use Google credentials, download models or start Colab.
   runtime. Do not terminate another person's existing Colab sessions.
 
 Colab ADC secrets: COLAB_ADC_JSON (primary), optional COLAB_ADC_JSON_V2 and
-COLAB_ADC_JSON_V3 (ordered availability fallbacks). Switch only on documented
+COLAB_ADC_JSON_V3 (ordered availability fallbacks). Each account has its own
+isolated GitHub Actions job and receives only its own ADC secret. The next
+job runs only after a retryable allocation failure and confirmed cleanup;
+no second runtime is started during model execution. Source extraction runs
+once, and only sealed plan/results are passed between runners. Switch only on documented
 capacity, allocation precondition or transient service errors, after confirming the prior account has
 no active assignment. Explicit quota/access restrictions and unclassified
 errors stop the run. After allocation, the selected credential is retained for

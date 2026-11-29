@@ -164,6 +164,39 @@ allocate_comparison_session() {
   return "$rc"
 }
 
+# An independent worker receives exactly one ADC. Only a confirmed
+# allocation failure may produce the retry output; inference failures do not.
+allocate_single_adc() {
+  local slot="$1" rc retry
+  gpu="ro-translate-$GITHUB_RUN_ID-$slot"
+  test ! -e "$tmp/comparison-session"
+  if [ -z "$COLAB_ADC_JSON" ]; then
+    echo "COLAB_ADC_SLOT_SKIPPED=$slot:missing"
+    echo "availability=retry" >> "$GITHUB_OUTPUT"
+    return 0
+  fi
+  echo "COLAB_ADC_SLOT_TRY=$slot"
+  select_colab_adc COLAB_ADC_JSON
+  printf '%s\n' "$gpu" > "$tmp/comparison-session"
+  if allocate_gpu; then
+    unset COLAB_ADC_JSON
+    echo "COLAB_ADC_SLOT_SELECTED=$slot"
+    echo "availability=allocated" >> "$GITHUB_OUTPUT"
+    return 0
+  else
+    rc=$?
+  fi
+  retry=$(python tools/llm/allocation-policy.py "$tmp/gpu-session.log")
+  echo "COLAB_ALLOCATION_NEXT=$retry"
+  check stop-session 90 "${cli[@]}" stop -s "$gpu" || true
+  python tools/llm/session-check.py POST
+  rm -f "$tmp/comparison-session" "$tmp/sessions.json" "$GOOGLE_APPLICATION_CREDENTIALS"
+  rm -rf "$XDG_CONFIG_HOME"
+  unset COLAB_ADC_JSON
+  if [ "$retry" != "FAILOVER" ]; then return "$rc"; fi
+  echo "availability=retry" >> "$GITHUB_OUTPUT"
+}
+
 session_context() {
   gpu="ro-translate-$GITHUB_RUN_ID-${RO_SESSION_SUFFIX:-1}"
   test "$(cat "$tmp/comparison-session")" = "$gpu"

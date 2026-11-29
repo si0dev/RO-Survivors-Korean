@@ -18,7 +18,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ro-colab-drive-cache-benchmark
+  group: ${{ startsWith(github.event.head_commit.message, 'Refactor Colab jobs:') && format('ro-update-contract-{0}', github.run_id) || 'ro-colab-drive-cache-benchmark' }}
   cancel-in-progress: false
 jobs:
   contract:
@@ -40,15 +40,19 @@ jobs:
           python -m compileall -q tools/llm
           bash -n tools/llm/workflow.sh
           bash test/colab-adc-failover.sh
+          bash test/isolated-adc-worker.sh
           node --test test/llm-update.test.mjs
-  update:
+  inventory:
     needs: contract
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Run full live audit:'))
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !(github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Run full live audit:') || startsWith(github.event.head_commit.message, 'Refactor Colab jobs:')))
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 25
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+      pull-requests: read
+    outputs:
+      ready: ${{ steps.plan.outcome == 'success' }}
+      pending: ${{ steps.plan.outputs.pending }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,85 +84,109 @@ jobs:
           node tools/llm/update.mjs plan "$UPDATE_DIR" "$LLM_DIR"
           pending=$(node -p 'require(process.env.LLM_DIR+"/pending.json").length')
           echo "pending=$pending" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-python@v5
-        if: steps.plan.outcome == 'success' && steps.plan.outputs.pending != '0'
-        with:
-          python-version: '3.12'
-      - name: Restore and install model dependencies
-        if: steps.plan.outcome == 'success' && steps.plan.outputs.pending != '0'
-        run: |
-          python -m pip install -r tools/llm/colab-requirements.txt
-          python -m pip check
-          if ! command -v rclone >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq rclone; fi
-          mkdir -p "$HOME/.cache/ro-llm/rclone"
-          cd "$HOME/.cache/ro-llm/rclone"
-          curl -fsSL --retry 2 https://downloads.rclone.org/v1.70.3/SHA256SUMS -o SHA256SUMS
-          curl -fsSL --retry 2 https://downloads.rclone.org/v1.70.3/rclone-v1.70.3-linux-amd64.zip -o rclone-v1.70.3-linux-amd64.zip
-          grep -E '[[:space:]]\*?rclone-v1\.70\.3-linux-amd64\.zip$' SHA256SUMS | sha256sum -c -
-      - name: Authenticate to shared Drive cache
-        if: steps.plan.outcome == 'success' && steps.plan.outputs.pending != '0'
-        env:
-          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
-        run: |
-          source tools/llm/workflow.sh
-          prepare_drive_auth
-          comparison_profiles > "$tmp/profiles.tsv"
-      - name: Drive cache - Index-Translate
-        if: steps.plan.outcome == 'success' && steps.plan.outputs.pending != '0'
-        run: |
-          source tools/llm/workflow.sh
-          prepare_comparison_model_cache 'Index-Translate-9B-Q6_K'
-      - name: Drive cache - Hy-MT3
-        if: steps.plan.outcome == 'success' && steps.plan.outputs.pending != '0'
-        run: |
-          source tools/llm/workflow.sh
-          prepare_comparison_model_cache 'Hy-MT3-7B-Q8_0'
-      - name: Drive cache - Qwen3
-        if: steps.plan.outcome == 'success' && steps.plan.outputs.pending != '0'
-        run: |
-          source tools/llm/workflow.sh
-          prepare_comparison_model_cache 'Qwen3-14B-Q4_K_M'
-      - name: Allocate one Colab T4 and copy three models with shared engine
-        if: steps.plan.outcome == 'success' && steps.plan.outputs.pending != '0'
-        env:
-          COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
-          COLAB_ADC_JSON_V2: ${{ secrets.COLAB_ADC_JSON_V2 }}
-          COLAB_ADC_JSON_V3: ${{ secrets.COLAB_ADC_JSON_V3 }}
-        run: |
-          source tools/llm/workflow.sh
-          allocate_comparison_session
-          prefetch_models
-      - name: Index-Translate - translate only unresolved sources
-        if: steps.plan.outcome == 'success' && steps.plan.outputs.pending != '0'
-        run: |
-          source tools/llm/workflow.sh
-          run_model 'Index-Translate-9B-Q6_K' index
-      - name: Hy-MT3 - correct existing Index drafts
-        if: steps.plan.outcome == 'success' && steps.plan.outputs.pending != '0'
-        run: |
-          source tools/llm/workflow.sh
-          run_model 'Hy-MT3-7B-Q8_0' correct
-      - name: Qwen3 - independently verify original and corrected drafts
-        if: steps.plan.outcome == 'success' && steps.plan.outputs.pending != '0'
-        run: |
-          source tools/llm/workflow.sh
-          run_model 'Qwen3-14B-Q4_K_M' verify
-      - name: Integrate only verified candidates
+      - name: Seal immutable production plan
         if: steps.plan.outcome == 'success'
+        env:
+          AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: node tools/llm/update-transfer.mjs pack-plan "$UPDATE_DIR" "$RUNNER_TEMP/translation-input"
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outcome == 'success'
+        with:
+          name: ro-translation-input
+          path: ${{ runner.temp }}/translation-input/
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
+  adc_primary:
+    needs: inventory
+    if: needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0'
+    uses: ./.github/workflows/colab-translation-worker.yml
+    with:
+      slot: 1
+      mode: update
+    secrets:
+      ADC: ${{ secrets.COLAB_ADC_JSON }}
+      DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
+  adc_v2:
+    needs: [inventory, adc_primary]
+    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.adc_primary.result == 'success' && needs.adc_primary.outputs.availability == 'retry'
+    uses: ./.github/workflows/colab-translation-worker.yml
+    with:
+      slot: 2
+      mode: update
+    secrets:
+      ADC: ${{ secrets.COLAB_ADC_JSON_V2 }}
+      DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
+  adc_v3:
+    needs: [inventory, adc_v2]
+    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.adc_v2.result == 'success' && needs.adc_v2.outputs.availability == 'retry'
+    uses: ./.github/workflows/colab-translation-worker.yml
+    with:
+      slot: 3
+      mode: update
+    secrets:
+      ADC: ${{ secrets.COLAB_ADC_JSON_V3 }}
+      DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
+  finish:
+    needs: [inventory, adc_primary, adc_v2, adc_v3]
+    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      HAS_PENDING: ${{ needs.inventory.outputs.pending != '0' }}
+      HAS_SELECTED: ${{ (needs.adc_primary.result == 'success' && needs.adc_primary.outputs.availability == 'allocated') || (needs.adc_v2.result == 'success' && needs.adc_v2.outputs.availability == 'allocated') || (needs.adc_v3.result == 'success' && needs.adc_v3.outputs.availability == 'allocated') }}
+    steps:
+      - name: Require complete verified results when models were needed
+        run: |
+          if [[ "$HAS_PENDING" == true && "$HAS_SELECTED" != true ]]; then
+            echo "No successful Colab worker; no translation candidates imported."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Initialize temporary paths
+        run: |
+          echo "UPDATE_DIR=$RUNNER_TEMP/ro-update" >> "$GITHUB_ENV"
+          echo "LLM_DIR=$RUNNER_TEMP/ro-update-llm" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ro-translation-input
+          path: ${{ runner.temp }}/translation-input
+      - uses: actions/download-artifact@v4
+        if: env.HAS_PENDING == 'true'
+        with:
+          name: ro-translation-result
+          path: ${{ runner.temp }}/translation-result
+      - name: Restore sealed plan and verified results
+        env:
+          AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: |
+          umask 077
+          node tools/llm/update-transfer.mjs unpack-plan "$RUNNER_TEMP/translation-input" "$UPDATE_DIR" "$LLM_DIR"
+          if [ "$HAS_PENDING" = true ]; then
+            node tools/llm/update-transfer.mjs unpack-result "$RUNNER_TEMP/translation-result" "$LLM_DIR"
+          fi
+      - name: Integrate only verified candidates
         id: apply
         run: |
           node tools/llm/update.mjs apply "$UPDATE_DIR" "$LLM_DIR"
           count=$(node -p 'require(process.env.UPDATE_DIR+"/summary.json").candidates')
           echo "count=$count" >> "$GITHUB_OUTPUT"
           node -e 'const s=require(process.env.UPDATE_DIR+"/summary.json"); console.log("Approved memory:",s.memory,"Model candidates:",s.model,"Unresolved:",s.unresolved.length); for(const r of s.unresolved) console.log("UNRESOLVED "+JSON.stringify(r));' >> "$GITHUB_STEP_SUMMARY"
-      - name: Release Colab and erase credentials
-        if: always()
-        run: |
-          source tools/llm/workflow.sh
-          cleanup
       - name: Validate candidate translation build
         if: success() && steps.apply.outcome == 'success' && steps.apply.outputs.count != '0'
         run: |
+          npm install --no-save --package-lock=false playwright@1.56.1
+          npx playwright install --with-deps chromium
           npm test
           npm run build
           node --check dist/ro-ko.user.js
@@ -185,7 +213,21 @@ jobs:
           git push --force-with-lease="refs/heads/$branch:$old" origin "HEAD:refs/heads/$branch"
           summary=$(node -p 'const s=require(process.env.UPDATE_DIR+"/summary.json"); "Build "+s.build+"; memory "+s.memory+"; model candidates "+s.model+"; unresolved "+s.unresolved.length')
           gh pr create --base main --head "$branch" --title "Korean translation update" --body "$summary. Model candidates require review before merge. Rejected rows are not imported."
-      - name: Discard extracted sources and temporary candidates
-        if: always()
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
+  discard:
+    needs: [inventory, adc_primary, adc_v2, adc_v3, finish]
+    if: always() && needs.inventory.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Delete transient encrypted translation artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          rm -rf "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
+          set -euo pipefail
+          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '.artifacts[]|select(.name=="ro-translation-input" or .name=="ro-translation-result")|.id')
+          for id in $ids; do gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done

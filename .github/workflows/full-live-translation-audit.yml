@@ -7,6 +7,9 @@ on:
       - '.github/workflows/full-live-translation-audit.yml'
 permissions:
   contents: read
+concurrency:
+  group: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Run full live audit:')) && 'ro-colab-drive-cache-benchmark' || format('ro-audit-contract-{0}', github.run_id) }}
+  cancel-in-progress: false
 jobs:
   contract:
     runs-on: ubuntu-24.04
@@ -25,18 +28,13 @@ jobs:
           python -m compileall -q tools/llm
           bash -n tools/llm/workflow.sh
           bash test/colab-adc-failover.sh
+          bash test/isolated-adc-worker.sh
           node --test test/llm-update.test.mjs test/llm-live-audit.test.mjs
-  audit:
+  inventory:
     needs: contract
-    # An explicit audit request commit may start the same manual-only job.
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Run full live audit:')))
-    concurrency:
-      group: ro-colab-drive-cache-benchmark
-      cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
-    env:
-      RO_LIVE_AUDIT: '1'
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,9 +42,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - name: Extract every live game and wiki source including existing translations
         run: |
           umask 077
@@ -60,53 +55,71 @@ jobs:
           AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: |
           node tools/llm/live-audit.mjs prepare "$RUNNER_TEMP/live-audit-source" "$RUNNER_TEMP/live-audit-input"
-      - name: Install verified runtime dependencies
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ro-translation-input
+          path: ${{ runner.temp }}/live-audit-input/
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/live-audit-source" "$RUNNER_TEMP/live-audit-input"
+  adc_primary:
+    needs: inventory
+    if: needs.inventory.result == 'success'
+    uses: ./.github/workflows/colab-translation-worker.yml
+    with:
+      slot: 1
+      mode: audit
+    secrets:
+      ADC: ${{ secrets.COLAB_ADC_JSON }}
+      DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
+  adc_v2:
+    needs: [inventory, adc_primary]
+    if: always() && needs.inventory.result == 'success' && needs.adc_primary.result == 'success' && needs.adc_primary.outputs.availability == 'retry'
+    uses: ./.github/workflows/colab-translation-worker.yml
+    with:
+      slot: 2
+      mode: audit
+    secrets:
+      ADC: ${{ secrets.COLAB_ADC_JSON_V2 }}
+      DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
+  adc_v3:
+    needs: [inventory, adc_v2]
+    if: always() && needs.inventory.result == 'success' && needs.adc_v2.result == 'success' && needs.adc_v2.outputs.availability == 'retry'
+    uses: ./.github/workflows/colab-translation-worker.yml
+    with:
+      slot: 3
+      mode: audit
+    secrets:
+      ADC: ${{ secrets.COLAB_ADC_JSON_V3 }}
+      DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
+  finish:
+    needs: [inventory, adc_primary, adc_v2, adc_v3]
+    if: always() && needs.inventory.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require a completed audit from one selected account
         run: |
-          python -m pip install -r tools/llm/colab-requirements.txt
-          python -m pip check
-          if ! command -v rclone >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq rclone; fi
-          mkdir -p "$HOME/.cache/ro-llm/rclone"
-          cd "$HOME/.cache/ro-llm/rclone"
-          curl -fsSL --retry 2 https://downloads.rclone.org/v1.70.3/SHA256SUMS -o SHA256SUMS
-          curl -fsSL --retry 2 https://downloads.rclone.org/v1.70.3/rclone-v1.70.3-linux-amd64.zip -o rclone-v1.70.3-linux-amd64.zip
-          grep -E '[[:space:]]\*?rclone-v1\.70\.3-linux-amd64\.zip$' SHA256SUMS | sha256sum -c -
-      - name: Authenticate to shared Drive and prepare existing caches
-        env:
-          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
-        run: |
-          source tools/llm/workflow.sh
-          prepare_drive_auth
-          comparison_profiles > "$tmp/profiles.tsv"
-          prepare_comparison_model_cache 'Index-Translate-9B-Q6_K'
-          prepare_comparison_model_cache 'Hy-MT3-7B-Q8_0'
-          prepare_comparison_model_cache 'Qwen3-14B-Q4_K_M'
-      - name: Select available ADC, allocate one T4 and prefetch all three cached models
-        env:
-          COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
-          COLAB_ADC_JSON_V2: ${{ secrets.COLAB_ADC_JSON_V2 }}
-          COLAB_ADC_JSON_V3: ${{ secrets.COLAB_ADC_JSON_V3 }}
-        run: |
-          source tools/llm/workflow.sh
-          allocate_comparison_session
-          prefetch_models
-      - name: Run all batches in the same Colab, loading each model once
-        env:
-          AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
-        run: |
-          source tools/llm/workflow.sh
-          session_context
-          python tools/llm/live_audit_session.py "$tmp" "$gpu" "$RUNNER_TEMP/live-audit-input" "$RUNNER_TEMP/live-audit-result"
-      - name: Release the one allocated session and erase credentials
-        if: always()
-        run: |
-          source tools/llm/workflow.sh
-          cleanup
-      - name: Report completed and unprocessed rows
-        if: always()
-        run: |
-          if [ -f "$RUNNER_TEMP/live-audit-input/manifest.json" ]; then
-            node tools/llm/live-audit.mjs summarize "$RUNNER_TEMP/live-audit-input" "$RUNNER_TEMP/live-audit-result"
+          if [[ "${{ (needs.adc_primary.result == 'success' && needs.adc_primary.outputs.availability == 'allocated') || (needs.adc_v2.result == 'success' && needs.adc_v2.outputs.availability == 'allocated') || (needs.adc_v3.result == 'success' && needs.adc_v3.outputs.availability == 'allocated') }}" != "true" ]]; then
+            echo "No successful complete audit. See the separate ADC worker logs."
+            exit 1
           fi
-      - name: Discard all temporary data
-        if: always()
-        run: rm -rf "$RUNNER_TEMP/live-audit-source" "$RUNNER_TEMP/live-audit-input" "$RUNNER_TEMP/live-audit-result" "$RUNNER_TEMP/ro-update-llm"
+          echo "Exactly one allocated worker completed the audit."
+  discard:
+    needs: [inventory, adc_primary, adc_v2, adc_v3, finish]
+    if: always() && needs.inventory.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Delete transient encrypted translation artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '.artifacts[]|select(.name=="ro-translation-input" or .name=="ro-translation-result")|.id')
+          for id in $ids; do gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done
