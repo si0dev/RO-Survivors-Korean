@@ -163,6 +163,8 @@ def main():
             run_id=resume_run
             log("KAGGLE_RESUMED version="+resume_version+" original_run="+run_id)
         else:
+            if load_only and load_plan=="overlap_split":
+                raise RuntimeError("GPU_SUBMISSION_PAUSED_UNTIL_REMOTE_CANCELLATION_VERIFIED")
             if load_only:
                 # Reuse the exact tested GPU loader, without importing the translation pipeline.
                 shared=(ROOT/"kaggle-smoke-remote.py").read_text()

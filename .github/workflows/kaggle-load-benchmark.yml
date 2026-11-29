@@ -1,8 +1,5 @@
 name: Kaggle local copy and model load benchmark
 on:
-  push:
-    branches: [test/kaggle-dual-t4]
-    paths: ['.github/workflows/kaggle-load-benchmark.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,7 +8,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   benchmark:
-    if: github.ref == 'refs/heads/test/kaggle-dual-t4'
+    # Paused until targeted remote cancellation is verified.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:

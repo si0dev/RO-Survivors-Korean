@@ -1,74 +1,101 @@
-name: Cancel Kaggle version 11 only
+name: Stop loading benchmark and inspect remote cancellation
 on:
+  push:
+    branches: [test/kaggle-dual-t4]
+    paths: ['.github/workflows/kaggle-cancel-version11.yml']
   workflow_dispatch:
 permissions:
   contents: read
+  actions: write
 jobs:
   cancel:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
+      - name: Cancel only benchmark run 46275307967
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          target="repos/$GITHUB_REPOSITORY/actions/runs/46275307967"
+          test "$(gh api "$target" --jq '.head_branch')" = 'test/kaggle-dual-t4'
+          test "$(gh api "$target" --jq '.path')" = '.github/workflows/kaggle-load-benchmark.yml'
+          if [ "$(gh api "$target" --jq '.status')" != completed ]; then
+            gh api --method POST "$target/cancel"
+          fi
+          for i in $(seq 1 12); do
+            status="$(gh api "$target" --jq '.status')"
+            echo "BENCHMARK_CI_STATUS=$status"
+            if [ "$status" = completed ]; then break; fi
+            sleep 5
+          done
+          test "$status" = completed
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python -m pip install --disable-pip-version-check 'kaggle==2.2.5' 'six==1.17.0'
-      - name: Resolve exact session ID and cancel if verified
+      - name: Cancel verified matching remote session only
         env:
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
         run: |
           python -u - <<'PY'
-          import time,json,importlib,inspect
-          ext=importlib.import_module('kaggle.api.kaggle_api_extended')
+          import importlib,json,time
+          ext=importlib.import_module("kaggle.api.kaggle_api_extended")
           api=ext.KaggleApi();api.authenticate()
           owner=api.get_config_value(api.CONFIG_NAME_USER)
           assert owner.casefold()=="clcocd","OWNER_MISMATCH"
-          ref=owner+"/ro-survivors-korean/11"
-          def state(x):return str(getattr(x,"name",x)).lower().rsplit(".",1)[-1]
           terminal={"complete","error","failed","cancelled","canceled","cancel_acknowledged"}
-          s=api.kernels_status(ref)
-          print("VERSION11_BEFORE="+state(s.status),flush=True)
-          if state(s.status) in terminal:
-              print("VERSION11_ALREADY_TERMINAL="+state(s.status),flush=True)
-              raise SystemExit(0)
-          ids=set()
-          def inspect_exact(obj,label):
-              print(label+"_FIELDS="+json.dumps(sorted(k for k in dir(obj) if not k.startswith("_") and not callable(getattr(obj,k,None)))),flush=True)
-              for field in ("kernel_session_id","kernelSessionId"):
-                  v=getattr(obj,field,None)
-                  if isinstance(v,int) and not isinstance(v,bool) and v>0:ids.add(v)
-          inspect_exact(s,"STATUS")
+          def state(x):return str(getattr(x,"name",x)).lower().rsplit(".",1)[-1]
+          base=owner+"/ro-survivors-korean"
+          unresolved=[]
           with api.build_kaggle_client() as client:
               sdk=client.kernels.kernels_api_client
-              for method,request_name in (("get_kernel","ApiGetKernelRequest"),("list_kernel_session_output","ApiListKernelSessionOutputRequest")):
-                  req=getattr(ext,request_name)()
-                  req.user_name=owner;req.kernel_slug="ro-survivors-korean";req.version_label=api._kernel_version_label("11")
-                  response=getattr(sdk,method)(req)
-                  inspect_exact(response,method.upper())
-                  for attr in ("metadata","blob","session"):
-                      obj=getattr(response,attr,None)
-                      if obj is not None:inspect_exact(obj,method.upper()+"_"+attr.upper())
-              if len(ids)!=1:
-                  print("CANCEL_NOT_SENT: exact kernel_session_id unavailable or ambiguous",flush=True)
-                  print("VERSION11_AFTER="+state(api.kernels_status(ref).status),flush=True)
-                  raise SystemExit(1)
-              session_id=ids.pop()
-              sig=inspect.signature(sdk.cancel_kernel_session)
-              cls=getattr(ext,"ApiCancelKernelSessionRequest",None)
-              if cls is None:
-                  module=importlib.import_module(sdk.cancel_kernel_session.__module__)
-                  cls=getattr(module,"ApiCancelKernelSessionRequest",None)
-              assert cls is not None,"CANCEL_REQUEST_CLASS_UNAVAILABLE"
-              req=cls();req.kernel_session_id=session_id
-              print("CANCEL_SESSION_ID_RESOLVED",flush=True)
-              response=sdk.cancel_kernel_session(req)
-              assert not getattr(response,"error_message",None),"KAGGLE_CANCEL_REJECTED"
-              print("CANCEL_REQUEST_ACCEPTED",flush=True)
-          for _ in range(18):
-              current=state(api.kernels_status(ref).status)
-              print("VERSION11_AFTER="+current,flush=True)
-              if current in terminal:
-                  print("VERSION11_TERMINAL_CONFIRMED="+current,flush=True)
-                  raise SystemExit(0)
-              time.sleep(5)
-          raise SystemExit("CANCEL_NOT_CONFIRMED")
+              for version,expected_run in (("11","46265569608"),("12","46275307967")):
+                  ref=base+"/"+version
+                  try:s=api.kernels_status(ref)
+                  except Exception as e:
+                      if getattr(getattr(e,"response",None),"status_code",None)==404:
+                          print("VERSION"+version+"_NOT_FOUND",flush=True);continue
+                      raise
+                  st=state(s.status)
+                  print("VERSION"+version+"_BEFORE="+st,flush=True)
+                  if st in terminal:continue
+                  req=ext.ApiGetKernelRequest();req.user_name=owner;req.kernel_slug="ro-survivors-korean";req.version_label=api._kernel_version_label(version)
+                  detail=sdk.get_kernel(req)
+                  source=detail.blob.source
+                  # Only cancel the exact notebook version created for this test.
+                  assert expected_run in source and "EXPECTED_RUN" in source,"NOTEBOOK_RUN_ID_MISMATCH"
+                  ids=set()
+                  def inspect_exact(obj,label):
+                      if obj is None:return
+                      fields=sorted(k for k in dir(obj) if not k.startswith("_") and not callable(getattr(obj,k,None)))
+                      print(label+"_FIELDS="+json.dumps(fields),flush=True)
+                      for field in ("kernel_session_id","kernelSessionId"):
+                          v=getattr(obj,field,None)
+                          if isinstance(v,int) and not isinstance(v,bool) and v>0:ids.add(v)
+                  for obj,label in ((s,"STATUS"),(detail,"DETAIL"),(detail.metadata,"METADATA"),(detail.blob,"BLOB")):
+                      inspect_exact(obj,label)
+                  req=ext.ApiListKernelSessionOutputRequest();req.user_name=owner;req.kernel_slug="ro-survivors-korean";req.version_label=api._kernel_version_label(version)
+                  try:inspect_exact(sdk.list_kernel_session_output(req),"OUTPUT")
+                  except Exception as e:print("OUTPUT_QUERY_ERROR="+type(e).__name__,flush=True)
+                  if len(ids)!=1:
+                      print("VERSION"+version+"_CANCEL_UNAVAILABLE: exact session ID not exposed",flush=True)
+                      unresolved.append(ref);continue
+                  cls=getattr(ext,"ApiCancelKernelSessionRequest",None)
+                  if cls is None:cls=getattr(importlib.import_module(sdk.cancel_kernel_session.__module__),"ApiCancelKernelSessionRequest",None)
+                  assert cls is not None,"CANCEL_REQUEST_CLASS_UNAVAILABLE"
+                  req=cls();req.kernel_session_id=ids.pop()
+                  response=sdk.cancel_kernel_session(req)
+                  assert not getattr(response,"error_message",None),"KAGGLE_CANCEL_REJECTED"
+                  print("VERSION"+version+"_CANCEL_REQUEST_SENT",flush=True)
+                  for _ in range(12):
+                      st=state(api.kernels_status(ref).status)
+                      print("VERSION"+version+"_AFTER="+st,flush=True)
+                      if st in terminal:break
+                      time.sleep(5)
+                  if st not in terminal:unresolved.append(ref)
+          latest=state(api.kernels_status(base).status)
+          print("NOTEBOOK_LATEST_STATUS="+latest,flush=True)
+          print("UNRESOLVED_REMOTE_SESSIONS="+json.dumps(unresolved),flush=True)
+          assert not unresolved and latest in terminal,"REMOTE_CANCELLATION_UNVERIFIED"
           PY
