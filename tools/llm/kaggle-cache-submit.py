@@ -41,6 +41,8 @@ def main():
         assert resume_version.isdecimal() and resume_run.isdecimal(),"RESUME_ID_INVALID"
     poll_limit=int(os.environ.get("RO_KAGGLE_POLL_ATTEMPTS","300"))
     assert 1<=poll_limit<=600,"POLL_LIMIT_INVALID"
+    queue_limit=int(os.environ.get("RO_KAGGLE_QUEUE_SECONDS","600"))
+    assert 60<=queue_limit<=1800,"QUEUE_LIMIT_INVALID"
     with tempfile.TemporaryDirectory(prefix="ro-kaggle-ci-") as td:
         root=pathlib.Path(td);root.chmod(0o700)
         notebook=root/"notebook";notebook.mkdir()
@@ -144,6 +146,7 @@ def main():
             version=int(pushed.versionNumber)
             log("KAGGLE_SUBMITTED version="+str(version)+" url=https://www.kaggle.com/code/"+ref)
             version_ref=ref+"/"+str(version)
+        queued_since=None
         for attempt in range(poll_limit):
             try:
                 s=state(api.kernels_status(version_ref).status)
@@ -152,7 +155,13 @@ def main():
                 s="pending_status_registration"
             log("KAGGLE_STATUS="+s)
             if s=="complete":break
-            if s in ("error","failed","cancelled","canceled","cancel_acknowledged"):
+            if s in ("queued","pending_status_registration","initializing","pending","starting","submitted","new_script"):
+                if queued_since is None:queued_since=time.monotonic()
+                if time.monotonic()-queued_since>=queue_limit:
+                    log("KAGGLE_REMOTE_PENDING="+version_ref+" original_run="+run_id)
+                    raise RuntimeError("KAGGLE_GPU_QUEUE_TIMEOUT_REMOTE_RETAINED")
+            else:queued_since=None
+            if s in ("error","failed","cancelled","canceled","cancel_acknowledged","cancel_requested"):
                 diagnostics=root/"diagnostics";diagnostics.mkdir()
                 try:
                     api.kernels_output(version_ref,str(diagnostics),file_pattern=r"(?i)(?:^|/)[^/]*\.(?:log|txt)$",force=True,quiet=True)
