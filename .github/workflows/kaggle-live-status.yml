@@ -1,4 +1,5 @@
 name: Kaggle live status probe
+# Inspect pending version 11 after bounded queue timeout.
 # Check remote session after local benchmark 3 polling timeout.
 # Read-only refresh for local disk benchmark.
 on:
@@ -82,14 +83,14 @@ jobs:
               print("NOTEBOOK_DETAIL_ERROR="+type(e).__name__,flush=True)
           # Inspect exact version, account-level owned notebook states, and public SDK capabilities.
           try:
-              v=api.kernels_status(ref+"/9")
-              print("VERSION9_STATUS="+state(v.status),flush=True)
-              print("VERSION9_FAILURE_PRESENT="+str(bool(v.failure_message)),flush=True)
-              print("VERSION9_FAILURE_MESSAGE="+str(v.failure_message or "")[:500],flush=True)
-              print("VERSION9_STATUS_FIELDS="+json.dumps(sorted(k for k in dir(v) if not k.startswith("_") and not callable(getattr(v,k,None)))),flush=True)
-              logs=api.kernels_logs(ref+"/9")
-              print("VERSION9_LOG_LENGTH="+str(len(logs)),flush=True)
-          except Exception as e:print("VERSION9_QUERY_ERROR="+type(e).__name__+" HTTP="+str(safe_status(e)),flush=True)
+              v=api.kernels_status(ref+"/11")
+              print("VERSION11_STATUS="+state(v.status),flush=True)
+              print("VERSION11_FAILURE_PRESENT="+str(bool(v.failure_message)),flush=True)
+              print("VERSION11_FAILURE_MESSAGE="+str(v.failure_message or "")[:500],flush=True)
+              print("VERSION11_STATUS_FIELDS="+json.dumps(sorted(k for k in dir(v) if not k.startswith("_") and not callable(getattr(v,k,None)))),flush=True)
+              logs=api.kernels_logs(ref+"/11")
+              print("VERSION11_LOG_LENGTH="+str(len(logs)),flush=True)
+          except Exception as e:print("VERSION11_QUERY_ERROR="+type(e).__name__+" HTTP="+str(safe_status(e)),flush=True)
           try:
               page=None;count=0;active=[]
               for _ in range(10):
