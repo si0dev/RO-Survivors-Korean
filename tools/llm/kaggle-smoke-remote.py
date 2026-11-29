@@ -147,6 +147,7 @@ def run():
     assert len(gpu)==2 and all("T4" in g["name"] for g in gpu.values()),"EXPECTED_TWO_T4"
     cache_mode="EXPECTED_CACHE" in globals()
     base=pathlib.Path("/tmp")
+    local_cache=cache_mode and globals().get("CACHE_LOAD_MODE","direct")=="local"
     if not cache_mode:
         inputs=list(pathlib.Path("/kaggle/input").rglob("ro-drive-ticket.json"))
         assert len(inputs)==1,"PRIVATE_DRIVE_TICKET_NOT_MOUNTED"
@@ -155,13 +156,20 @@ def run():
         assert time.time()<ticket["expires_at"]-600,"DRIVE_TICKET_EXPIRING"
         assert shutil.disk_usage(base).free>sum(x["size"] for x in ticket["assets"])+4*1024**3,"DISK_SPACE_INSUFFICIENT"
     else:
-        assert shutil.disk_usage(base).free>4*1024**3,"DISK_SPACE_INSUFFICIENT"
+        required=4*1024**3
+        if local_cache:
+            required+=sum(a["size"] for m in EXPECTED_CACHE for a in m["assets"] if a["kind"]=="model")
+        free=shutil.disk_usage(base).free
+        emit(local_cache_disk_free_bytes=free,local_cache_disk_required_bytes=required)
+        assert free>required,"DISK_SPACE_INSUFFICIENT"
     result={"run_id":EXPECTED_RUN,"gpus":gpu,"copies":[],"models":[],"rows":[]}
     with tempfile.TemporaryDirectory(prefix="ro-kaggle-",dir=base) as temp:
         root=pathlib.Path(temp);engine=root/"engine";engine.mkdir();paths={}
         if cache_mode:
             verify_start=time.monotonic()
-            result.update(cache_mode="kaggle_read_only",copy_wall_seconds=0,copy_workers=0)
+            result.update(cache_mode="kaggle_local_disk" if local_cache else "kaggle_read_only",copy_wall_seconds=0,copy_workers=0,cache_local_copy_seconds=0)
+            if local_cache:
+                emit(cache_local_filesystem=subprocess.run(["df","-T",str(base)],capture_output=True,text=True,check=True).stdout.strip())
             for m in EXPECTED_CACHE:
                 name="ro-cache-"+m["group"]+".json"
                 found=list(pathlib.Path("/kaggle/input").rglob(name))
@@ -172,19 +180,40 @@ def run():
                     p=found[0].parent/a["file"]
                     assert p.is_file() and p.stat().st_size==a["size"],"KAGGLE_CACHE_SIZE_MISMATCH"
                     t=time.monotonic()
-                    print("[캐시 검증 시작] "+a["name"],flush=True)
-                    with p.open("rb") as f:digest=hashlib.file_digest(f,"sha256").hexdigest()
-                    assert digest==a["sha256"],"KAGGLE_CACHE_HASH_MISMATCH"
+                    stage_local=local_cache and a["kind"]=="model"
+                    if stage_local:
+                        dst=root/a["file"]
+                        size=0;h=hashlib.sha256();last=t
+                        print(f"[내부 복사 시작] {a['name']} | {a['size']/1024**3:.2f} GiB",flush=True)
+                        with p.open("rb") as src,dst.open("xb") as out:
+                            while data:=src.read(8*1024**2):
+                                out.write(data);h.update(data);size+=len(data)
+                                now=time.monotonic()
+                                if now-last>=30 and size<a["size"]:
+                                    copy_progress(a["name"],size,a["size"],now-t);last=now
+                        digest=h.hexdigest()
+                        assert size==dst.stat().st_size==a["size"],"KAGGLE_LOCAL_SIZE_MISMATCH"
+                        assert digest==a["sha256"],"KAGGLE_CACHE_HASH_MISMATCH"
+                        p=dst
+                    else:
+                        print("[캐시 검증 시작] "+a["name"],flush=True)
+                        with p.open("rb") as f:digest=hashlib.file_digest(f,"sha256").hexdigest()
+                        assert digest==a["sha256"],"KAGGLE_CACHE_HASH_MISMATCH"
                     elapsed=round(time.monotonic()-t,3)
-                    result["copies"].append({"name":a["name"],"bytes":a["size"],"seconds":elapsed,"sha256":digest,"source":"kaggle_input"})
-                    print(f"[캐시 검증 완료] {a['name']} | {elapsed:.2f}초",flush=True)
+                    if stage_local:
+                        result["cache_local_copy_seconds"]+=elapsed
+                        copy_progress(a["name"],a["size"],a["size"],elapsed,verified=True)
+                    else:
+                        print(f"[캐시 검증 완료] {a['name']} | {elapsed:.2f}초",flush=True)
+                    result["copies"].append({"name":a["name"],"bytes":a["size"],"seconds":elapsed,"sha256":digest,"source":"kaggle_input_to_local" if stage_local else "kaggle_input"})
                     if a["kind"] in ("llama","cudart"):
                         with tarfile.open(p,"r:*") as tf:tf.extractall(engine,filter="data")
                     elif a["kind"]=="model":
                         with p.open("rb") as f:assert f.read(4)==b"GGUF"
                         paths[a["key"]]=p
             result["cache_verify_seconds"]=round(time.monotonic()-verify_start,3)
-            emit(cache_mode=result["cache_mode"],cache_verify_seconds=result["cache_verify_seconds"],external_copy_seconds=0)
+            result["cache_local_copy_seconds"]=round(result["cache_local_copy_seconds"],3)
+            emit(cache_mode=result["cache_mode"],cache_verify_seconds=result["cache_verify_seconds"],cache_local_copy_seconds=result["cache_local_copy_seconds"],external_copy_seconds=0)
         else:
             # At most three transfers; archives are unpacked serially only after verification.
             assets=ticket["assets"]

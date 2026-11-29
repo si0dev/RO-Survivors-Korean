@@ -2,7 +2,7 @@ name: Kaggle private model cache benchmark
 on:
   push:
     branches: [test/kaggle-dual-t4]
-    paths: ['.github/workflows/kaggle-private-cache.yml', 'tools/llm/kaggle_model_cache.py', 'tools/llm/kaggle-cache-submit.py']
+    paths: ['.github/workflows/kaggle-private-cache.yml', 'tools/llm/kaggle_model_cache.py']
   workflow_dispatch:
 permissions:
   contents: read

@@ -63,7 +63,29 @@ def main():
         assert all(v in allowed_previous or re.fullmatch(re.escape(owner)+r"/ro-model-cache-(?:index|correct|verify|engine)-[a-f0-9]{16}",v) for v in sources("dataset_sources")),"NOTEBOOK_HAS_UNEXPECTED_DATASET_INPUTS"
         log("KAGGLE_NOTEBOOK_PRIVATE_DETAIL_CONFIRMED")
         from kaggle_model_cache import cache_ref,verify_inventory,ready
-        expected=json.loads(os.environ["RO_KAGGLE_CACHE_MANIFEST"])
+        load_mode=os.environ.get("RO_KAGGLE_CACHE_MODE","direct")
+        assert load_mode in ("direct","local"),"CACHE_LOAD_MODE_INVALID"
+        raw_manifest=os.environ.get("RO_KAGGLE_CACHE_MANIFEST")
+        if raw_manifest:
+            expected=json.loads(raw_manifest)
+        else:
+            # Read only the four small manifests from the already-built datasets.
+            refs=json.loads(os.environ["RO_KAGGLE_CACHE_REFS"])
+            assert set(refs)=={"index","correct","verify","engine"},"CACHE_REFS_INVALID"
+            expected=[]
+            for group,slug in refs.items():
+                assert re.fullmatch(r"ro-model-cache-"+group+r"-[a-f0-9]{16}",slug),"CACHE_SLUG_INVALID"
+                ref_cache=owner+"/"+slug
+                ready(api,ref_cache)
+                name="ro-cache-"+group+".json"
+                d=root/("manifest-"+group);d.mkdir()
+                api.dataset_download_file(ref_cache,name,path=str(d),force=True,quiet=True,unzip=True)
+                files=list(d.rglob(name))
+                assert len(files)==1,"CACHE_MANIFEST_NOT_FOUND"
+                m=json.loads(files[0].read_text())
+                assert m["group"]==group and cache_ref(owner,m)==ref_cache,"CACHE_MANIFEST_REF_MISMATCH"
+                expected.append({"ref":ref_cache,**m})
+        log("CACHE_LOAD_MODE="+load_mode)
         assert len(expected)==4 and {m["group"] for m in expected}=={"index","correct","verify","engine"},"CACHE_GROUPS_INVALID"
         assets=[]
         for m in expected:
@@ -77,7 +99,7 @@ def main():
         modules={name:(ROOT/name).read_text() for name in ("pipeline.py","colab-translate.py","colab-review.py")}
         bootstrap="import pathlib,sys\np=pathlib.Path('/tmp/ro-kaggle-code');p.mkdir(exist_ok=True)\n"
         bootstrap+="for name,source in "+repr(modules)+".items():\n    (p/name).write_text(source)\nsys.path.insert(0,str(p))\n"
-        code=bootstrap+"EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\n"+(ROOT/"kaggle-smoke-remote.py").read_text()
+        code=bootstrap+"EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\nCACHE_LOAD_MODE="+repr(load_mode)+"\n"+(ROOT/"kaggle-smoke-remote.py").read_text()
         compile(code,"kaggle-smoke","exec")
         nb={"nbformat":4,"nbformat_minor":5,"metadata":{"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"}},"cells":[{"cell_type":"code","id":"dual-t4-smoke","metadata":{},"source":code.splitlines(keepends=True),"execution_count":None,"outputs":[]}]}
         name="dual-t4-smoke.ipynb";(notebook/name).write_text(json.dumps(nb))
@@ -121,12 +143,14 @@ def main():
         report=json.loads((out/"ro-kaggle-report.json").read_text())
         assert report["run_id"]==run_id and len(report["copies"])==len(assets) and len(report["models"])==3
         assert report["overlap_seconds"]>0 and report["input_count"]==len(report["rows"])==200
-        assert report["cache_mode"]=="kaggle_read_only" and report["copy_wall_seconds"]==0,"CACHE_ONLY_TEST_NOT_CONFIRMED"
+        assert report["cache_mode"]==("kaggle_local_disk" if load_mode=="local" else "kaggle_read_only") and report["copy_wall_seconds"]==0,"CACHE_ONLY_TEST_NOT_CONFIRMED"
+        if load_mode=="local":
+            assert report["cache_local_copy_seconds"]>0 and sum(c["source"]=="kaggle_input_to_local" for c in report["copies"])==3,"LOCAL_COPY_TEST_NOT_CONFIRMED"
         assert len({r["source"] for r in report["rows"]})==200
         for m in report["models"]:log("MODEL_RESULT="+json.dumps(m,ensure_ascii=False))
         for c in report["copies"]:log("CACHE_RESULT="+json.dumps(c,ensure_ascii=False))
         for r in report["rows"]:log("TRANSLATION_RESULT="+json.dumps(r,ensure_ascii=False))
-        log("KAGGLE_TEST_RESULT="+json.dumps({k:report[k] for k in ("benchmark_kind","input_count","elapsed_seconds","copy_wall_seconds","copy_workers","cache_mode","cache_verify_seconds","overlap_seconds","verified","dual_gpu_snapshot","final_gpu_snapshot","stage_metrics","parallel_wall_seconds","parallel_serial_estimate_seconds","status_counts")},ensure_ascii=False))
+        log("KAGGLE_TEST_RESULT="+json.dumps({k:report[k] for k in ("benchmark_kind","input_count","elapsed_seconds","copy_wall_seconds","copy_workers","cache_mode","cache_verify_seconds","cache_local_copy_seconds","overlap_seconds","verified","dual_gpu_snapshot","final_gpu_snapshot","stage_metrics","parallel_wall_seconds","parallel_serial_estimate_seconds","status_counts")},ensure_ascii=False))
 if __name__=="__main__":
     try:main()
     except Exception as e:
