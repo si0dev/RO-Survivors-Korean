@@ -68,7 +68,9 @@ jobs:
               req=ApiGetKernelRequest();req.user_name=owner;req.kernel_slug=ref.split("/")[1]
               d=sdk.get_kernel(req)
               assert d.metadata.ref==ref and d.metadata.is_private and not d.metadata.enable_gpu and not d.metadata.enable_tpu,"CPU_NOTEBOOK_NOT_CONFIRMED"
-              assert d.metadata.machine_shape in ("",None,"Cpu","CPU","cpu"),"CPU_SHAPE_NOT_CONFIRMED"
+              shape=d.metadata.machine_shape or ""
+              print("EXISTING_CPU_SHAPE="+repr(shape),flush=True)
+              assert not shape or shape.casefold().startswith("cpu"),"CPU_SHAPE_NOT_CONFIRMED"
               assert d.metadata.docker_image and "gpu" not in d.metadata.docker_image.lower(),"CPU_IMAGE_NOT_CONFIRMED"
               # Existing CPU notebook only. No save, no code execution or deletion.
               req=ApiCreateKernelSessionRequest();req.slug=ref;req.language=d.metadata.language;req.kernel_type=d.metadata.kernel_type
