@@ -34,7 +34,9 @@ def ready(api,ref):
     raise RuntimeError("KAGGLE_CACHE_DATASET_TIMEOUT")
 def group_manifest(group,assets):
     return {"schema":1,"group":group,"assets":[{"key":a["key"],"name":a["name"],"kind":a["kind"],"size":a["size"],"sha256":a["sha256"],"file":a["key"]+"-"+a["name"]} for a in assets]}
-def manifest_bytes(m):return json.dumps(m,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
+def manifest_bytes(m):
+    # The handoff adds the dataset locator; it is not part of the stored content.
+    return json.dumps({k:v for k,v in m.items() if k!="ref"},sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
 def cache_ref(owner,m):return owner+"/ro-model-cache-"+m["group"]+"-"+hashlib.sha256(manifest_bytes(m)).hexdigest()[:16]
 def verify_inventory(api,ref,m):
     expected={a["file"]:a["size"] for a in m["assets"]}
