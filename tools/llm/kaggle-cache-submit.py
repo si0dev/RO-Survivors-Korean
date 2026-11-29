@@ -40,7 +40,7 @@ def main():
     resume_version=os.environ.get("RO_KAGGLE_RESUME_VERSION","")
     resume_run=os.environ.get("RO_KAGGLE_RESUME_RUN_ID","")
     assert bool(resume_version)==bool(resume_run),"RESUME_ID_PAIR_REQUIRED"
-    assert not (load_only and resume_version),"LOAD_BENCHMARK_REQUIRES_NEW_VERSION"
+    # Loading-only recovery is validated by the report kind, run ID and plan below.
     if resume_version:
         assert resume_version.isdecimal() and resume_run.isdecimal(),"RESUME_ID_INVALID"
     poll_limit=int(os.environ.get("RO_KAGGLE_POLL_ATTEMPTS","300"))
