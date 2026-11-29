@@ -25,13 +25,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Restore python dependencies from release
@@ -57,10 +57,10 @@ jobs:
       ready: ${{ steps.plan.outcome == 'success' }}
       pending: ${{ steps.plan.outputs.pending }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
       - name: Initialize temporary paths
@@ -95,7 +95,7 @@ jobs:
         env:
           AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: node tools/llm/update-transfer.mjs pack-plan "$UPDATE_DIR" "$RUNNER_TEMP/translation-input"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: steps.plan.outcome == 'success'
         with:
           name: ro-translation-input
@@ -153,21 +153,21 @@ jobs:
             echo "No successful Colab worker; no translation candidates imported."
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
       - name: Initialize temporary paths
         run: |
           echo "UPDATE_DIR=$RUNNER_TEMP/ro-update" >> "$GITHUB_ENV"
           echo "LLM_DIR=$RUNNER_TEMP/ro-update-llm" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: ro-translation-input
           path: ${{ runner.temp }}/translation-input
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         if: env.HAS_PENDING == 'true'
         with:
           name: ro-translation-result

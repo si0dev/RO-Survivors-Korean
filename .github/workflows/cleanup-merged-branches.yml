@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 5
     steps:
       # Only the trusted main branch is checked out, never PR code.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: main
       - name: Delete unchanged merged or fully retained temporary branches

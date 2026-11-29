@@ -22,8 +22,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
       - name: Identify current public game build
@@ -54,7 +54,7 @@ jobs:
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
       - name: Restore successful verification marker
         id: verified
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .wiki-verification
           # UI-only edits and engine version bumps do not invalidate wiki results.
