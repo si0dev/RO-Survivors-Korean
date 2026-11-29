@@ -1,5 +1,5 @@
 name: Repository maintenance
-run-name: Maintenance / ${{ github.event_name == 'workflow_dispatch' && inputs.task || github.event_name == 'schedule' && github.event.schedule == '47 20 * * *' && 'history' || github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Clean completed test CI:') && 'test-history' || github.event_name == 'push' && 'retired-history' || 'merged-branches' }}
+run-name: Maintenance / ${{ github.event_name == 'workflow_dispatch' && inputs.task || github.event_name == 'schedule' && github.event.schedule == '47 20 * * *' && 'history' || github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Clean completed test CI:') && 'test-history' || github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Compact obsolete CI history:') && 'compact-history' || github.event_name == 'push' && 'retired-history' || 'merged-branches' }}
 on:
   workflow_dispatch:
     inputs:
@@ -12,6 +12,7 @@ on:
           - history
           - retired-history
           - test-history
+          - compact-history
           - merged-branches
           - retired-tests
       dry_run:
@@ -158,7 +159,7 @@ jobs:
           PY
   retired-history:
     needs: history
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Clean completed test CI:')) || (github.event_name == 'workflow_dispatch' && inputs.task == 'retired-history') || (github.event_name == 'schedule' && github.event.schedule == '47 20 * * *'))
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Clean completed test CI:') && !startsWith(github.event.head_commit.message, 'Compact obsolete CI history:')) || (github.event_name == 'workflow_dispatch' && inputs.task == 'retired-history') || (github.event_name == 'schedule' && github.event.schedule == '47 20 * * *'))
     permissions:
       actions: write
       contents: read
@@ -340,8 +341,155 @@ jobs:
           if remaining and not dry:
               raise RuntimeError("Some original test candidates remain")
           PY
+  compact-history:
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Compact obsolete CI history:')) || (github.event_name == 'workflow_dispatch' && inputs.task == 'compact-history'))
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    concurrency:
+      group: cleanup-actions-history
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Remove reviewed obsolete CI history
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, time
+          repo = os.environ["GITHUB_REPOSITORY"]
+          dry = os.environ["DRY_RUN"].lower() == "true"
+          # Reviewed one-time inventory. This task can be retried without
+          # expanding its deletion scope to newly created runs.
+          targets = {
+              46222334346: (431900598, ".github/workflows/ci.yml", 1, "2026-11-29T03:53:27Z", "main"),
+              46222334309: (431875632, "dynamic/pages/pages-build-deployment", 1, "2026-11-29T03:53:51Z", "main"),
+              46222279436: (431900598, ".github/workflows/ci.yml", 1, "2026-11-29T03:52:36Z", "main"),
+              46222278852: (431875632, "dynamic/pages/pages-build-deployment", 1, "2026-11-29T03:52:50Z", "main"),
+              46216685539: (431900598, ".github/workflows/ci.yml", 1, "2026-11-29T02:38:12Z", "main"),
+              46216685526: (434229387, ".github/workflows/ci-dependencies.yml", 1, "2026-11-29T02:37:54Z", "main"),
+              46216685513: (433725011, ".github/workflows/auto-translate.yml", 1, "2026-11-29T02:38:04Z", "main"),
+              46216685166: (431875632, "dynamic/pages/pages-build-deployment", 1, "2026-11-29T02:38:21Z", "main"),
+              46216593176: (434229387, ".github/workflows/ci-dependencies.yml", 1, "2026-11-29T02:37:19Z", "ci/node24-actions"),
+              46216593152: (431900598, ".github/workflows/ci.yml", 1, "2026-11-29T02:36:41Z", "ci/node24-actions"),
+              46216593143: (433725011, ".github/workflows/auto-translate.yml", 1, "2026-11-29T03:12:17Z", "ci/node24-actions"),
+              46215374978: (434229387, ".github/workflows/ci-dependencies.yml", 1, "2026-11-29T02:21:15Z", "main"),
+              46215374913: (431900598, ".github/workflows/ci.yml", 1, "2026-11-29T02:21:28Z", "main"),
+              46215374510: (431875632, "dynamic/pages/pages-build-deployment", 1, "2026-11-29T02:21:41Z", "main"),
+              46214319421: (433794369, ".github/workflows/full-live-translation-audit.yml", 1, "2026-11-29T02:08:05Z", "main"),
+              46214319400: (433725011, ".github/workflows/auto-translate.yml", 1, "2026-11-29T02:08:03Z", "main"),
+              46214319394: (431900598, ".github/workflows/ci.yml", 1, "2026-11-29T02:07:56Z", "main"),
+              46214319348: (431875632, "dynamic/pages/pages-build-deployment", 1, "2026-11-29T02:08:16Z", "main"),
+              46214304979: (434229387, ".github/workflows/ci-dependencies.yml", 1, "2026-11-29T02:08:16Z", "ci/release-dependency-bundles"),
+              46214304941: (433725011, ".github/workflows/auto-translate.yml", 1, "2026-11-29T02:07:50Z", "ci/release-dependency-bundles"),
+              46214304934: (431900598, ".github/workflows/ci.yml", 1, "2026-11-29T02:07:39Z", "ci/release-dependency-bundles"),
+              46213861191: (433794369, ".github/workflows/full-live-translation-audit.yml", 1, "2026-11-29T02:02:04Z", "main"),
+              46213861041: (431900598, ".github/workflows/ci.yml", 1, "2026-11-29T02:02:17Z", "main"),
+              46213861017: (433725011, ".github/workflows/auto-translate.yml", 1, "2026-11-29T02:02:13Z", "main"),
+              46213860186: (431875632, "dynamic/pages/pages-build-deployment", 1, "2026-11-29T02:02:35Z", "main"),
+              46213502534: (431900598, ".github/workflows/ci.yml", 1, "2026-11-29T01:57:27Z", "ci/release-dependency-bundles"),
+              46213502482: (433725011, ".github/workflows/auto-translate.yml", 1, "2026-11-29T02:04:10Z", "ci/release-dependency-bundles"),
+              46213502468: (434229387, ".github/workflows/ci-dependencies.yml", 2, "2026-11-29T02:14:24Z", "ci/release-dependency-bundles"),
+              46213433508: (431900598, ".github/workflows/ci.yml", 1, "2026-11-29T01:56:32Z", "ci/release-dependency-bundles"),
+              46213433503: (434229387, ".github/workflows/ci-dependencies.yml", 1, "2026-11-29T01:56:28Z", "ci/release-dependency-bundles"),
+              46213433498: (433725011, ".github/workflows/auto-translate.yml", 1, "2026-11-29T01:57:09Z", "ci/release-dependency-bundles"),
+              46213341038: (434229387, ".github/workflows/ci-dependencies.yml", 1, "2026-11-29T01:55:46Z", "ci/release-dependency-bundles"),
+              46213340947: (433725011, ".github/workflows/auto-translate.yml", 1, "2026-11-29T01:56:11Z", "ci/release-dependency-bundles"),
+              46213340926: (431900598, ".github/workflows/ci.yml", 1, "2026-11-29T01:55:16Z", "ci/release-dependency-bundles"),
+              46213259369: (433794369, ".github/workflows/full-live-translation-audit.yml", 1, "2026-11-29T02:03:24Z", "main"),
+              46213259363: (431900598, ".github/workflows/ci.yml", 1, "2026-11-29T01:54:24Z", "main"),
+              46213258834: (431875632, "dynamic/pages/pages-build-deployment", 1, "2026-11-29T01:54:29Z", "main"),
+              46212077240: (431900598, ".github/workflows/ci.yml", 1, "2026-11-29T01:38:28Z", "main"),
+              46212077144: (433725011, ".github/workflows/auto-translate.yml", 1, "2026-11-29T01:38:27Z", "main"),
+              46212076809: (431875632, "dynamic/pages/pages-build-deployment", 1, "2026-11-29T01:38:49Z", "main"),
+              46191761172: (433034439, ".github/workflows/cleanup-actions-history.yml", 1, "2026-11-28T21:31:25Z", "main"),
+              46161785389: (431900598, ".github/workflows/ci.yml", 1, "2026-11-28T15:48:46Z", "main"),
+              46161784746: (431875632, "dynamic/pages/pages-build-deployment", 1, "2026-11-28T15:49:03Z", "main"),
+              46160714267: (431900598, ".github/workflows/ci.yml", 1, "2026-11-28T15:36:29Z", "main"),
+              46160714246: (433794369, ".github/workflows/full-live-translation-audit.yml", 1, "2026-11-28T15:45:46Z", "main"),
+              46160713812: (431875632, "dynamic/pages/pages-build-deployment", 1, "2026-11-28T15:36:35Z", "main"),
+              46160563155: (431900598, ".github/workflows/ci.yml", 1, "2026-11-28T15:34:40Z", "main"),
+              46160563149: (433794369, ".github/workflows/full-live-translation-audit.yml", 1, "2026-11-28T15:34:39Z", "main"),
+              46160562205: (431875632, "dynamic/pages/pages-build-deployment", 1, "2026-11-28T15:34:53Z", "main"),
+              46156986812: (433794369, ".github/workflows/full-live-translation-audit.yml", 2, "2026-11-28T15:31:38Z", "main"),
+              46156986811: (431900600, ".github/workflows/extract-wiki.yml", 1, "2026-11-28T15:03:51Z", "main"),
+              46156986785: (431900598, ".github/workflows/ci.yml", 1, "2026-11-28T14:54:08Z", "main"),
+              46156986245: (431875632, "dynamic/pages/pages-build-deployment", 1, "2026-11-28T14:54:23Z", "main"),
+              46156278331: (431875632, "dynamic/pages/pages-build-deployment", 1, "2026-11-28T14:45:57Z", "main"),
+              46156278056: (431900598, ".github/workflows/ci.yml", 1, "2026-11-28T14:45:53Z", "main"),
+              46149134915: (431900600, ".github/workflows/extract-wiki.yml", 1, "2026-11-28T13:30:32Z", "main"),
+              46149073924: (433725011, ".github/workflows/auto-translate.yml", 1, "2026-11-28T13:20:08Z", "feature/automatic-translation-update"),
+              46149038366: (433725011, ".github/workflows/auto-translate.yml", 1, "2026-11-28T13:19:28Z", "feature/automatic-translation-update"),
+              46113301197: (431900600, ".github/workflows/extract-wiki.yml", 1, "2026-11-28T05:52:40Z", "main"),
+              46071720379: (433034439, ".github/workflows/cleanup-actions-history.yml", 1, "2026-11-27T21:44:47Z", "main"),
+              46039197493: (431900600, ".github/workflows/extract-wiki.yml", 1, "2026-11-27T17:16:51Z", "main"),
+              46034916795: (431900598, ".github/workflows/ci.yml", 1, "2026-11-27T16:35:47Z", "fix/translation-fee13c3cd"),
+              45941241190: (431900600, ".github/workflows/extract-wiki.yml", 1, "2026-11-27T04:39:42Z", "fix/live-translation-refresh"),
+              45940169207: (431900600, ".github/workflows/extract-wiki.yml", 1, "2026-11-27T04:39:47Z", "fix/equipment-name-application"),
+              45940019969: (431900600, ".github/workflows/extract-wiki.yml", 1, "2026-11-27T04:27:14Z", "fix/equipment-name-application"),
+              45939912366: (431900598, ".github/workflows/ci.yml", 1, "2026-11-27T04:26:15Z", "fix/equipment-name-application"),
+              45939912354: (431900600, ".github/workflows/extract-wiki.yml", 1, "2026-11-27T04:26:04Z", "fix/equipment-name-application"),
+              45939660714: (431900600, ".github/workflows/extract-wiki.yml", 1, "2026-11-27T04:23:32Z", "fix/equipment-name-application"),
+              45938798083: (431900600, ".github/workflows/extract-wiki.yml", 1, "2026-11-27T04:24:04Z", "fix/equipment-name-application"),
+              45935289283: (431900600, ".github/workflows/extract-wiki.yml", 1, "2026-11-27T03:47:44Z", "fix/wiki-application-validation"),
+              45935041343: (431900598, ".github/workflows/ci.yml", 1, "2026-11-27T03:35:28Z", "fix/wiki-application-validation"),
+              45935041234: (431900600, ".github/workflows/extract-wiki.yml", 1, "2026-11-27T03:35:27Z", "fix/wiki-application-validation"),
+              45932893897: (431900600, ".github/workflows/extract-wiki.yml", 1, "2026-11-27T03:21:18Z", "fix/wiki-application-validation"),
+              45931098346: (431900600, ".github/workflows/extract-wiki.yml", 1, "2026-11-27T03:04:48Z", "fix/wiki-application-validation"),
+              45928490797: (431900600, ".github/workflows/extract-wiki.yml", 1, "2026-11-27T02:28:56Z", "fix/wiki-startup-navigation"),
+              45927930620: (431900598, ".github/workflows/ci.yml", 1, "2026-11-27T02:22:30Z", "main"),
+              45880008290: (431900600, ".github/workflows/extract-wiki.yml", 3, "2026-11-27T02:22:43Z", "refactor/code-data-cleanup"),
+          }
+          def api(endpoint, *args):
+              return json.loads(subprocess.check_output(["gh", "api", *args, endpoint], text=True))
+          def scan():
+              return {r["id"]: r for p in api(f"repos/{repo}/actions/runs?per_page=100", "--paginate", "--slurp") for r in p["workflow_runs"]}
+          def live_branches():
+              branches = {b["name"] for p in api(f"repos/{repo}/branches?per_page=100", "--paginate", "--slurp") for b in p}
+              prs = [p for page in api(f"repos/{repo}/pulls?state=open&per_page=100", "--paginate", "--slurp") for p in page]
+              branches.update(p["head"]["ref"] for p in prs)
+              return branches - {"main"}
+          def identity(r):
+              return (r["workflow_id"], r["path"], r["run_attempt"], r["updated_at"], r["head_branch"])
+          old = scan()
+          protected = live_branches()
+          current_id = int(os.environ["GITHUB_RUN_ID"])
+          candidates = [rid for rid, expected in targets.items() if rid in old
+                        and rid != current_id and old[rid]["status"] == "completed"
+                        and identity(old[rid]) == expected
+                        and old[rid]["head_branch"] not in protected]
+          print(f"COMPACT_CANDIDATES={len(candidates)} DRY_RUN={dry}", flush=True)
+          deleted = skipped = 0
+          for rid in candidates:
+              if dry:
+                  print(f"Would delete {rid}: {old[rid]['path']}", flush=True)
+                  continue
+              endpoint = f"repos/{repo}/actions/runs/{rid}"
+              fresh = api(endpoint)
+              if (fresh["status"] != "completed" or identity(fresh) != targets[rid]
+                      or (fresh["head_branch"] != "main" and fresh["head_branch"] in live_branches())):
+                  skipped += 1
+                  print(f"Preserving changed or protected run {rid}", flush=True)
+                  continue
+              subprocess.run(["gh", "api", "--method", "DELETE", endpoint], check=True)
+              deleted += 1
+              print(f"Deleted {rid}: {fresh['path']} ({fresh['conclusion']})", flush=True)
+              time.sleep(1)
+          remaining = set(scan()) & set(candidates)
+          summary = f"COMPACT_CANDIDATES={len(candidates)} DELETED={deleted} SKIPPED={skipped} REMAINING={len(remaining)} DRY_RUN={dry}"
+          print(summary, flush=True)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(summary + "\n")
+          if remaining and not dry:
+              raise RuntimeError("Some reviewed candidates remain")
+          PY
   merged-branches:
-    if: ${{ (github.ref == 'refs/heads/main' && (github.event_name != 'pull_request_target' || github.event.pull_request.merged == true)) && ((github.event_name == 'workflow_dispatch' && inputs.task == 'merged-branches') || (github.event_name == 'schedule' && github.event.schedule == '17 20 * * *') || github.event_name == 'pull_request_target' || (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Clean completed test CI:'))) }}
+    if: ${{ (github.ref == 'refs/heads/main' && (github.event_name != 'pull_request_target' || github.event.pull_request.merged == true)) && ((github.event_name == 'workflow_dispatch' && inputs.task == 'merged-branches') || (github.event_name == 'schedule' && github.event.schedule == '17 20 * * *') || github.event_name == 'pull_request_target' || (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Clean completed test CI:') && !startsWith(github.event.head_commit.message, 'Compact obsolete CI history:'))) }}
     permissions:
       contents: write
       pull-requests: read
