@@ -1,5 +1,5 @@
 name: Repository maintenance
-run-name: Maintenance / ${{ github.event_name == 'workflow_dispatch' && inputs.task || github.event_name == 'schedule' && github.event.schedule == '47 20 * * *' && 'history' || 'merged-branches' }}
+run-name: Maintenance / ${{ github.event_name == 'workflow_dispatch' && inputs.task || github.event_name == 'schedule' && github.event.schedule == '47 20 * * *' && 'history' || github.event_name == 'push' && 'retired-history' || 'merged-branches' }}
 on:
   workflow_dispatch:
     inputs:
@@ -10,6 +10,7 @@ on:
         default: history
         options:
           - history
+          - retired-history
           - merged-branches
           - retired-tests
       dry_run:
@@ -153,6 +154,101 @@ jobs:
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
               output.write(summary + "\n")
           sys.exit(1 if failures else 0)
+          PY
+  retired-history:
+    needs: history
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.task == 'retired-history') || (github.event_name == 'schedule' && github.event.schedule == '47 20 * * *'))
+    permissions:
+      actions: write
+      contents: read
+    concurrency:
+      group: cleanup-actions-history
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Remove completed runs of explicitly retired workflows
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, time
+          repo = os.environ["GITHUB_REPOSITORY"]
+          dry = os.environ["DRY_RUN"].lower() == "true"
+          # Only previously inspected retired workflow identities. Never
+          # infer retirement of arbitrary new workflows from a missing file.
+          retired = {
+              432362569: ".github/workflows/cleanup-merged-branches.yml",
+              433837763: ".github/workflows/check-colab-sessions.yml",
+              433779435: ".github/workflows/cleanup-retired-tests.yml",
+              431900599: ".github/workflows/extract-source.yml",
+              434267582: ".github/workflows/stop-audit-8-colab.yml",
+              434265939: ".github/workflows/cancel-audit-8.yml",
+              432316389: ".github/workflows/colab-smoke.yml",
+              433347548: ".github/workflows/colab-cache-layout-test.yml",
+              432839505: ".github/workflows/llm-dependency-cache.yml",
+              432836541: ".github/workflows/colab-cache-auth-mock.yml",
+              432436840: ".github/workflows/colab-drive-mount-test.yml",
+          }
+          def api(endpoint, *args):
+              return json.loads(subprocess.check_output(["gh", "api", *args, endpoint], text=True))
+          def pages(endpoint):
+              return api(endpoint, "--paginate", "--slurp")
+          def branches():
+              return {b["name"]: b["commit"]["sha"] for p in pages(f"repos/{repo}/branches?per_page=100") for b in p}
+          def scan():
+              return {r["id"]: r for p in pages(f"repos/{repo}/actions/runs?per_page=100") for r in p["workflow_runs"]}
+          def default_paths(sha):
+              tree = api(f"repos/{repo}/git/trees/{sha}?recursive=1")
+              if tree["truncated"]:
+                  raise RuntimeError("Incomplete main tree")
+              return {e["path"] for e in tree["tree"] if e["type"] == "blob"}
+          def protected(runs, refs):
+              return {r["workflow_id"] for r in runs.values()
+                      if r["status"] != "completed"
+                      or (r["head_branch"] != "main" and r["head_branch"] in refs)}
+          refs = branches()
+          paths = default_paths(refs["main"])
+          runs = scan()
+          blocked = protected(runs, refs)
+          targets = [r for r in runs.values()
+                     if retired.get(r["workflow_id"]) == r["path"]
+                     and r["workflow_id"] not in blocked
+                     and r["path"] not in paths
+                     and r["status"] == "completed"]
+          print(f"Retired candidates: {len(targets)}; dry_run={dry}", flush=True)
+          deleted = 0
+          for old in targets:
+              rid = old["id"]
+              if dry:
+                  print(f"Would delete {rid}: {old['path']}", flush=True)
+                  continue
+              # Fail closed on a branch change, restored workflow, or newly
+              # active/retained-branch execution. Never touch live histories.
+              if branches() != refs:
+                  raise RuntimeError("Branch refs changed; retry cleanup")
+              current = scan()
+              if old["workflow_id"] in protected(current, refs):
+                  raise RuntimeError("Retired workflow has a new protected run")
+              fresh = current.get(rid)
+              if fresh is None:
+                  continue
+              if any(fresh[k] != old[k] for k in ("workflow_id", "path", "status", "run_attempt", "updated_at", "conclusion", "head_branch")):
+                  raise RuntimeError(f"Run changed: {rid}")
+              subprocess.run(["gh", "api", "--method", "DELETE", f"repos/{repo}/actions/runs/{rid}"], check=True)
+              deleted += 1
+              print(f"Deleted {rid}: {old['path']}", flush=True)
+              time.sleep(1)
+          remaining = [r for r in scan().values() if r["id"] in {t["id"] for t in targets}]
+          summary = f"Retired candidates: {len(targets)} | Deleted: {deleted} | Remaining: {len(remaining)} | Dry run: {dry}"
+          print(summary, flush=True)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(summary + "\n")
+          if remaining and not dry:
+              raise RuntimeError("Retired runs remain")
           PY
   merged-branches:
     if: ${{ (github.ref == 'refs/heads/main' && (github.event_name != 'pull_request_target' || github.event.pull_request.merged == true)) && ((github.event_name == 'workflow_dispatch' && inputs.task == 'merged-branches') || (github.event_name == 'schedule' && github.event.schedule == '17 20 * * *') || github.event_name == 'pull_request_target' || github.event_name == 'push') }}
