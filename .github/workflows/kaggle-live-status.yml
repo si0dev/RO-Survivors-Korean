@@ -1,0 +1,55 @@
+name: Kaggle live status probe
+on:
+  push:
+    branches: [test/kaggle-dual-t4]
+    paths: ['.github/workflows/kaggle-live-status.yml']
+permissions:
+  contents: read
+jobs:
+  query:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check 'kaggle==2.2.5' 'six==1.17.0' >/dev/null
+      - name: Query Kaggle directly without modifying anything
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: |
+          python -u - <<'PY'
+          import json
+          from kaggle.api.kaggle_api_extended import KaggleApi
+          api=KaggleApi();api.authenticate()
+          owner=api.get_config_value(api.CONFIG_NAME_USER)
+          ref=owner+"/ro-survivors-korean"
+          def safe_status(exc):
+              return getattr(getattr(exc,"response",None),"status_code",None)
+          def state(x):
+              return str(getattr(x,"name",x)).lower().rsplit(".",1)[-1]
+          try:
+              s=api.kernels_status(ref)
+              print("NOTEBOOK_STATUS="+state(s.status),flush=True)
+              print("NOTEBOOK_FAILURE_PRESENT="+str(bool(s.failure_message)),flush=True)
+          except Exception as e:
+              print("NOTEBOOK_STATUS_HTTP="+str(safe_status(e)),flush=True)
+          try:
+              response=api.kernels_list_with_response(mine=True,page_size=100,search="RO-Survivors-Korean")
+              for item in response.kernels or []:
+                  if item and item.ref==ref:
+                      print("NOTEBOOK_FOUND=true",flush=True)
+                      for k in ("last_run_time","last_run_time_utc","current_version_number","version_number","status","is_private"):
+                          v=getattr(item,k,None)
+                          if v is not None:print("NOTEBOOK_"+k.upper()+"="+str(v),flush=True)
+          except Exception as e:
+              print("NOTEBOOK_LIST_HTTP="+str(safe_status(e)),flush=True)
+          try:
+              q=api.quota_view().gpu_quota
+              if q:print("GPU_USED_SECONDS="+str(q.time_used.total_seconds())+" GPU_TOTAL_SECONDS="+str(q.total_time_allowed.total_seconds()),flush=True)
+          except Exception as e:
+              print("QUOTA_HTTP="+str(safe_status(e)),flush=True)
+          for slug in ("ro-kaggle-drive-test-46222294034","ro-kaggle-drive-test-46221870967","ro-kaggle-probe-46222026451"):
+              try: print("DATASET_STATUS="+slug+":"+state(api.dataset_status(owner+"/"+slug)),flush=True)
+              except Exception as e: print("DATASET_STATUS="+slug+":HTTP_"+str(safe_status(e)),flush=True)
+          PY
