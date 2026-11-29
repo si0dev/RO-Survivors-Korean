@@ -39,10 +39,11 @@ jobs:
           python tools/llm/pipeline-test.py -v
           python -m compileall -q tools/llm
           bash -n tools/llm/workflow.sh
+          bash test/colab-adc-failover.sh
           node --test test/llm-update.test.mjs
   update:
     needs: contract
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Run full live audit:'))
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     permissions:
@@ -94,14 +95,13 @@ jobs:
           curl -fsSL --retry 2 https://downloads.rclone.org/v1.70.3/SHA256SUMS -o SHA256SUMS
           curl -fsSL --retry 2 https://downloads.rclone.org/v1.70.3/rclone-v1.70.3-linux-amd64.zip -o rclone-v1.70.3-linux-amd64.zip
           grep -E '[[:space:]]\*?rclone-v1\.70\.3-linux-amd64\.zip$' SHA256SUMS | sha256sum -c -
-      - name: Authenticate and check for unrelated active sessions
+      - name: Authenticate to shared Drive cache
         if: steps.plan.outcome == 'success' && steps.plan.outputs.pending != '0'
         env:
-          COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: |
           source tools/llm/workflow.sh
-          prepare_auth
+          prepare_drive_auth
           comparison_profiles > "$tmp/profiles.tsv"
       - name: Drive cache - Index-Translate
         if: steps.plan.outcome == 'success' && steps.plan.outputs.pending != '0'
@@ -120,6 +120,10 @@ jobs:
           prepare_comparison_model_cache 'Qwen3-14B-Q4_K_M'
       - name: Allocate one Colab T4 and copy three models with shared engine
         if: steps.plan.outcome == 'success' && steps.plan.outputs.pending != '0'
+        env:
+          COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
+          COLAB_ADC_JSON_V2: ${{ secrets.COLAB_ADC_JSON_V2 }}
+          COLAB_ADC_JSON_V3: ${{ secrets.COLAB_ADC_JSON_V3 }}
         run: |
           source tools/llm/workflow.sh
           allocate_comparison_session

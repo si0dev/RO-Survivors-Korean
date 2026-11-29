@@ -16,7 +16,13 @@ does not use Google credentials, download models or start Colab.
 - Delete extracted source and temporary candidates and close the allocated
   runtime. Do not terminate another person's existing Colab sessions.
 
-Existing secrets: COLAB_ADC_JSON, RCLONE_CONFIG_V2.
+Colab ADC secrets: COLAB_ADC_JSON (primary), optional COLAB_ADC_JSON_V2 and
+COLAB_ADC_JSON_V3 (ordered availability fallbacks). Switch only on documented
+capacity or transient service errors, after confirming the prior account has
+no active assignment. Explicit quota/access restrictions and unclassified
+errors stop the run. After allocation, the selected credential is retained for
+all models and cleanup; no automatic reallocation during inference.
+The independent Drive cache uses RCLONE_CONFIG_V2 for every account.
 The candidate PR uses GITHUB_TOKEN if repository Actions settings allow
 creating pull requests. Optional TRANSLATION_UPDATE_TOKEN can be used for
 a scoped token with contents and pull-request write access (and to trigger

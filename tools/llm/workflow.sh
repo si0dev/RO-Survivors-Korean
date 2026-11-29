@@ -53,32 +53,38 @@ allocate_gpu() {
 allocation_started=1
 # Keep T4 only; do not switch to potentially billable accelerators or bypass quota.
 # The CLI handles its own bounded retries of transient server failures.
-export COLAB_CLI_ASSIGN_RETRIES=3
+export COLAB_CLI_ASSIGN_RETRIES=1
 echo "COLAB_PHASE=GPU_ALLOCATION"
 check gpu-session 600 "${cli[@]}" new -s "$gpu" --gpu T4 || { session_rc=$?; if grep -Eqi "connection was lost|connection reset|timed out|timeout|service unavailable|502|503|504" "$tmp/gpu-session.log" && ! grep -Eqi "401|403|412|429|quota|usage limit|permission denied|invalid_grant|TooManyAssignmentsError|resource exhausted" "$tmp/gpu-session.log"; then session_rc=75; fi; return "$session_rc"; }
 allocation_ready=1
 }
-prepare_auth() {
+prepare_drive_auth() {
   mkdir -m 700 -p "$tmp"
-python - <<'PY'
-import os,json
-p=os.environ["GOOGLE_APPLICATION_CREDENTIALS"]
-try:
-    data=json.loads(os.environ["COLAB_ADC_JSON"])
-    assert data["type"] == "authorized_user"
-    assert all(data.get(k) for k in ("client_id","client_secret","refresh_token"))
-except Exception:
-    raise SystemExit("ADC secret missing or invalid authorized_user JSON")
-with open(p,"w") as f:
-    json.dump(data,f)
-print("ADC secret format OK")
-PY
-unset COLAB_ADC_JSON
-
   python tools/llm/colab-drive-auth.py
   unset RCLONE_CONFIG_SECRET
-  check auth 90 "${cli[@]}" sessions
-  python tools/llm/session-check.py PRE
+}
+select_colab_adc() {
+  local variable="$1"
+  # The previous account must have been confirmed idle before changing credentials.
+  test ! -e "$tmp/comparison-session" || return 1
+  rm -rf "$XDG_CONFIG_HOME"
+  rm -f "$tmp/sessions.json" "$GOOGLE_APPLICATION_CREDENTIALS"
+  python - "$variable" <<'PY'
+import json,os,sys
+try:
+    data=json.loads(os.environ[sys.argv[1]])
+    assert data["type"]=="authorized_user"
+    assert all(data.get(k) for k in ("client_id","client_secret","refresh_token"))
+    with open(os.environ["GOOGLE_APPLICATION_CREDENTIALS"],"w") as f:
+        json.dump(data,f)
+except Exception:
+    raise SystemExit("ADC secret missing or invalid authorized_user JSON") from None
+print("ADC secret format OK",flush=True)
+PY
+  local rc=$?
+  test "$rc" = 0 || return "$rc"
+  check auth 90 "${cli[@]}" sessions || return 1
+  python tools/llm/session-check.py PRE || return 1
 }
 prepare_cache() {
   # Emit only fixed, sanitized progress lines; never stream raw credential logs.
@@ -122,10 +128,40 @@ prepare_comparison_model_cache() {
 }
 allocate_comparison_session() {
   gpu="ro-translate-$GITHUB_RUN_ID-${RO_SESSION_SUFFIX:-1}"
-  test ! -e "$tmp/comparison-session"
-  printf '%s\n' "$gpu" > "$tmp/comparison-session"
-  allocate_gpu
-  echo "COMPARISON_SESSION_READY"
+  test ! -e "$tmp/comparison-session" || return 1
+  local variable slot=0 rc=1 retry
+  for variable in COLAB_ADC_JSON COLAB_ADC_JSON_V2 COLAB_ADC_JSON_V3; do
+    slot=$((slot+1))
+    if [ -z "${!variable:-}" ]; then
+      echo "COLAB_ADC_SLOT_SKIPPED=$slot:missing"
+      continue
+    fi
+    echo "COLAB_ADC_SLOT_TRY=$slot"
+    select_colab_adc "$variable" || return 1
+    printf '%s\n' "$gpu" > "$tmp/comparison-session" || return 1
+    if allocate_gpu; then
+      printf '%s\n' "$slot" > "$tmp/selected-adc-slot" || return 1
+      unset COLAB_ADC_JSON COLAB_ADC_JSON_V2 COLAB_ADC_JSON_V3
+      echo "COLAB_ADC_SLOT_SELECTED=$slot"
+      echo "COMPARISON_SESSION_READY"
+      return 0
+    else
+      rc=$?
+    fi
+    # Only capacity/service failures are eligible. Never work around explicit
+    # quota, account restrictions, active assignments or permission refusals.
+    retry=$(python tools/llm/allocation-policy.py "$tmp/gpu-session.log") || return 1
+    echo "COLAB_ALLOCATION_NEXT=$retry"
+    # Keep the failed account selected until its provider confirms no session.
+    check stop-session 90 "${cli[@]}" stop -s "$gpu" || true
+    python tools/llm/session-check.py POST || return 1
+    rm -f "$tmp/comparison-session" "$tmp/sessions.json" "$GOOGLE_APPLICATION_CREDENTIALS"
+    rm -rf "$XDG_CONFIG_HOME"
+    if [ "$retry" != "FAILOVER" ]; then return "$rc"; fi
+  done
+  unset COLAB_ADC_JSON COLAB_ADC_JSON_V2 COLAB_ADC_JSON_V3
+  echo "COLAB_NO_ALLOCATABLE_ADC"
+  return "$rc"
 }
 
 session_context() {
