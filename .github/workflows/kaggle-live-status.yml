@@ -112,6 +112,16 @@ jobs:
               with api.build_kaggle_client() as client:
                   methods=[k for k in dir(client.kernels.kernels_api_client) if not k.startswith("_") and any(x in k.lower() for x in ("session","quota","accelerator","cancel","queue"))]
                   print("KAGGLE_SDK_DIAGNOSTIC_METHODS="+json.dumps(methods),flush=True)
+                  import inspect,typing
+                  fn=client.kernels.kernels_api_client.cancel_kernel_session
+                  print("CANCEL_SIGNATURE="+str(inspect.signature(fn)),flush=True)
+                  hints=typing.get_type_hints(fn)
+                  for name,typ in hints.items():
+                      if name=="return":continue
+                      print("CANCEL_REQUEST_TYPE="+str(typ),flush=True)
+                      print("CANCEL_REQUEST_FIELDS="+json.dumps(sorted(k for k in dir(typ()) if not k.startswith("_") and not callable(getattr(typ(),k,None)))),flush=True)
+                  # Confirm the exact cancellation request contract before calling.
+                  print("CANCEL_METHOD_SOURCE="+inspect.getsource(fn),flush=True)
           except Exception as e:print("SDK_INSPECTION_ERROR="+type(e).__name__,flush=True)
           try:
               q=api.quota_view().gpu_quota
