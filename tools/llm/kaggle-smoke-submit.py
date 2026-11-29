@@ -85,31 +85,36 @@ def main():
                 assert item["Size"]==e["size"] and item["ID"]
                 assets.append({**e,"id":item["ID"],"key":asset_key})
         log("DRIVE_CACHE_PREFLIGHT_OK assets="+str(len(assets)))
-        # Diagnose the previous denied upload without transmitting any credentials.
-        # Do not retry the secret-bearing operation if the harmless probe is denied.
-        probe_slug="ro-kaggle-probe-"+run_id
-        probe=root/"probe";probe.mkdir()
-        (probe/"probe.txt").write_text("RO Survivors Kaggle private upload permission test\n")
-        (probe/"dataset-metadata.json").write_text(json.dumps({"id":owner+"/"+probe_slug,"title":"RO private upload probe "+run_id,"licenses":[{"name":"other"}]}))
-        log("KAGGLE_PHASE=private_dataset_permission_probe")
-        try:
-            test=api.dataset_create_new(str(probe),public=False,quiet=True,convert_to_csv=False)
-        except HTTPError as e:
-            # Print only HTTP status and static stack function names, never
-            # request URLs, response bodies or credential data.
-            log("KAGGLE_PROBE_STACK="+",".join(f.name for f in traceback.extract_tb(e.__traceback__)[-12:]))
-            response=e.response
-            if response is not None:
-                body=(response.text or "").lower()
-                for key,pat in {"phone_verification":r"phone.{0,30}verif|verif.{0,30}phone","account_verification":r"verify your account|account.{0,30}verif","permission":r"permission|forbidden|access.?denied","token_scope":r"scope|token.{0,30}permission","storage":r"signaturedoesnotmatch|storage.googleapis|request has expired","terms":r"accept.{0,30}terms|terms of service"}.items():
-                    if re.search(pat,body):log("KAGGLE_PROBE_REASON="+key)
-            raise
-        assert state(test.status)=="ok","KAGGLE_PROBE_CREATE_REJECTED"
-        try:
-            log("KAGGLE_PRIVATE_DATASET_PROBE_OK")
-        finally:
-            api.dataset_delete(owner,probe_slug,no_confirm=True)
-            log("KAGGLE_PRIVATE_DATASET_PROBE_DELETED")
+        # Check only the two exact datasets from previous test runs.
+        # No new dataset or credential is uploaded unless cleanup is verified.
+        for old_slug in ("ro-kaggle-drive-test-46221870967","ro-kaggle-probe-46222026451"):
+            old_ref=owner+"/"+old_slug
+            log("KAGGLE_PHASE=check_previous_dataset "+old_slug)
+            try:
+                old_state=state(api.dataset_status(old_ref))
+            except HTTPError as e:
+                if e.response is not None and e.response.status_code==404:
+                    log("KAGGLE_PREVIOUS_DATASET_NOT_FOUND="+old_slug)
+                    continue
+                raise
+            log("KAGGLE_PREVIOUS_DATASET_STATUS="+old_slug+":"+old_state)
+            assert old_state in ("ready","error","failed"),"PREVIOUS_DATASET_NOT_READY"
+            try:
+                api.dataset_delete(owner,old_slug,no_confirm=True)
+            except HTTPError as e:
+                body=(e.response.text or "").lower() if e.response is not None else ""
+                for key,pat in {"phone_verification":r"phone.{0,30}verif|verif.{0,30}phone","permission":r"permission|forbidden|access.?denied","token_scope":r"scope|token.{0,30}permission","not_ready":r"not ready|processing|creating","terms":r"accept.{0,30}terms|terms of service"}.items():
+                    if re.search(pat,body):log("KAGGLE_DELETE_REASON="+key)
+                log("KAGGLE_DELETE_DENIED="+old_slug)
+                raise
+            log("KAGGLE_PREVIOUS_DATASET_DELETED="+old_slug)
+            try:
+                api.dataset_status(old_ref)
+            except HTTPError as e:
+                if e.response is None or e.response.status_code!=404:raise
+                log("KAGGLE_PREVIOUS_DATASET_REMOVAL_CONFIRMED="+old_slug)
+            else:raise RuntimeError("PREVIOUS_DATASET_REMOVAL_UNCONFIRMED")
+        # A separate non-secret probe has already demonstrated create access.
         # Refresh immediately before handoff; only the expiring access token
         # is transferred, never the OAuth client secret or refresh token.
         cmd(sys.executable,str(ROOT/"colab-drive-auth.py"))
