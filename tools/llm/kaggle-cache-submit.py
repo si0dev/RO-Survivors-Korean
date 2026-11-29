@@ -44,9 +44,14 @@ def main():
     if resume_version:
         assert resume_version.isdecimal() and resume_run.isdecimal(),"RESUME_ID_INVALID"
     poll_limit=int(os.environ.get("RO_KAGGLE_POLL_ATTEMPTS","300"))
-    assert 1<=poll_limit<=600,"POLL_LIMIT_INVALID"
+    assert 1<=poll_limit<=1000,"POLL_LIMIT_INVALID"
     queue_limit=int(os.environ.get("RO_KAGGLE_QUEUE_SECONDS","600"))
-    assert 60<=queue_limit<=1800,"QUEUE_LIMIT_INVALID"
+    assert 60<=queue_limit<=10800,"QUEUE_LIMIT_INVALID"
+    resume_submitted_at=os.environ.get("RO_KAGGLE_RESUME_SUBMITTED_AT","")
+    if resume_submitted_at:
+        assert resume_version,"RESUME_TIMESTAMP_REQUIRES_VERSION"
+        submitted_time=datetime.datetime.fromisoformat(resume_submitted_at.replace("Z","+00:00"))
+        assert submitted_time.tzinfo is not None,"RESUME_TIMESTAMP_REQUIRES_TIMEZONE"
     with tempfile.TemporaryDirectory(prefix="ro-kaggle-ci-") as td:
         root=pathlib.Path(td);root.chmod(0o700)
         notebook=root/"notebook";notebook.mkdir()
@@ -75,7 +80,7 @@ def main():
             if prior in ("cancelled","canceled","cancel_acknowledged"):
                 assert st in idle_states,"NOTEBOOK_NOT_IDLE"
                 log("KAGGLE_RESUME_CANCELLED_NEW_SUBMISSION")
-                resume_version="";resume_run=""
+                resume_version="";resume_run="";resume_submitted_at=""
             else:
                 assert prior in ("queued","running","complete","initializing","pending","starting","submitted"),"KAGGLE_RESUME_UNEXPECTED_STATUS"
         # Kaggle returns [""] for an empty source list after dataset deletion.
@@ -159,6 +164,8 @@ def main():
             log("KAGGLE_SUBMITTED version="+str(version)+" url=https://www.kaggle.com/code/"+ref)
             version_ref=ref+"/"+str(version)
         queued_since=None
+        original_queue_age=max(0,time.time()-submitted_time.timestamp()) if resume_submitted_at else 0
+        last_queue_log=-60
         for attempt in range(poll_limit):
             try:
                 s=state(api.kernels_status(version_ref).status)
@@ -168,11 +175,15 @@ def main():
             log("KAGGLE_STATUS="+s)
             if s=="complete":break
             if s in ("queued","pending_status_registration","initializing","pending","starting","submitted","new_script"):
-                if queued_since is None:queued_since=time.monotonic()
-                if time.monotonic()-queued_since>=queue_limit:
+                if queued_since is None:queued_since=time.monotonic()-original_queue_age
+                queue_age=time.monotonic()-queued_since
+                if queue_age-last_queue_log>=60:
+                    log("KAGGLE_QUEUE_WAIT_SECONDS="+str(round(queue_age))+" limit="+str(queue_limit))
+                    last_queue_log=queue_age
+                if queue_age>=queue_limit:
                     log("KAGGLE_REMOTE_PENDING="+version_ref+" original_run="+run_id)
                     raise RuntimeError("KAGGLE_GPU_QUEUE_TIMEOUT_REMOTE_RETAINED")
-            else:queued_since=None
+            else:queued_since=None;original_queue_age=0;last_queue_log=-60
             if s in ("error","failed","cancelled","canceled","cancel_acknowledged","cancel_requested"):
                 diagnostics=root/"diagnostics";diagnostics.mkdir()
                 try:
