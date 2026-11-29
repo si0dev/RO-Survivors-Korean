@@ -36,7 +36,7 @@ def ready(api,ref):
         time.sleep(5)
     raise RuntimeError("KAGGLE_CACHE_DATASET_TIMEOUT")
 def group_manifest(group,assets):
-    return {"schema":1,"group":group,"assets":[{"key":a["key"],"name":a["name"],"kind":a["kind"],"size":a["size"],"sha256":a["sha256"],"file":a["key"]+"-"+a["name"]} for a in assets]}
+    return {"schema":1,"group":group,"assets":[{"key":a["key"],"name":a["name"],"kind":a["kind"],"size":a["size"],"sha256":a["sha256"],"file":a["key"]+"-"+a["name"]+(".bin" if a["kind"] in ("llama","cudart") else "")} for a in assets]}
 def manifest_bytes(m):
     # The handoff adds the dataset locator; it is not part of the stored content.
     return json.dumps({k:v for k,v in m.items() if k!="ref"},sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
@@ -44,16 +44,21 @@ def cache_ref(owner,m):return owner+"/ro-model-cache-"+m["group"]+"-"+hashlib.sh
 def verify_inventory(api,ref,m):
     expected={a["file"]:a["size"] for a in m["assets"]}
     expected["ro-cache-"+m["group"]+".json"]=len(manifest_bytes(m))
-    actual={};page=None
-    for _ in range(10):
-        response=api.dataset_list_files(ref,page_token=page,page_size=100)
-        assert not response.error_message,"KAGGLE_CACHE_LIST_FAILED"
-        for f in response.files or []:
-            actual[f.name]=int(f.total_bytes)
-        page=response.next_page_token
-        if not page:break
-    else:raise RuntimeError("KAGGLE_CACHE_FILE_LIST_INCOMPLETE")
-    assert actual==expected,"KAGGLE_CACHE_FILE_INVENTORY_MISMATCH"
+    for attempt in range(12):
+        actual={};page=None
+        for _ in range(10):
+            response=api.dataset_list_files(ref,page_token=page,page_size=100)
+            assert not response.error_message,"KAGGLE_CACHE_LIST_FAILED"
+            for f in response.files or []:
+                actual[f.name]=int(f.total_bytes)
+            page=response.next_page_token
+            if not page:break
+        else:raise RuntimeError("KAGGLE_CACHE_FILE_LIST_INCOMPLETE")
+        if actual==expected:break
+        if attempt in (0,11):
+            log("CACHE_FILE_INVENTORY_DIFF="+json.dumps({"ref":ref,"expected":expected,"actual":actual},sort_keys=True))
+        if attempt<11:time.sleep(5)
+    else:raise RuntimeError("KAGGLE_CACHE_FILE_INVENTORY_MISMATCH")
     # Only reuse owned datasets with the exact immutable content manifest.
     with tempfile.TemporaryDirectory(prefix="ro-cache-meta-") as td:
         name="ro-cache-"+m["group"]+".json"
@@ -95,6 +100,14 @@ def build():
     api,owner=auth()
     assets,conf=preflight()
     output=[];started=time.monotonic()
+    # Diagnose the previous engine dataset without deleting it or touching models.
+    previous_engine=owner+"/ro-model-cache-engine-3a9d7338b447c95d"
+    if previous_engine.casefold() in inventory(api):
+        try:
+            page=api.dataset_list_files(previous_engine,page_size=100)
+            log("CACHE_PREVIOUS_ENGINE_FILES="+json.dumps({f.name:int(f.total_bytes) for f in (page.files or [])},sort_keys=True))
+        except HTTPError as e:
+            log("CACHE_PREVIOUS_ENGINE_LIST_HTTP="+str(e.response.status_code if e.response is not None else "unknown"))
     for group in ("index","correct","verify","engine"):
         selected=[a for a in assets if (a["key"] in ("llama","cudart") if group=="engine" else a["key"] in (group,group+"-manifest"))]
         assert len(selected)==2,"CACHE_GROUP_INCOMPLETE"
