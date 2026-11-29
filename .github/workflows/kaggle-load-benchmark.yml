@@ -1,5 +1,8 @@
 name: Kaggle local copy and model load benchmark
 on:
+  push:
+    branches: [test/kaggle-dual-t4]
+    paths: ['.github/workflows/kaggle-load-benchmark.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -8,10 +11,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   benchmark:
-    # Paused until targeted remote cancellation is verified.
-    if: ${{ false }}
+    if: github.ref == 'refs/heads/test/kaggle-dual-t4'
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v5
         with:
@@ -19,32 +21,18 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m pip install --disable-pip-version-check 'kaggle==2.2.5' 'six==1.17.0'
-      - name: Validate benchmark code
-        run: |
-          python -m py_compile tools/llm/kaggle-cache-submit.py tools/llm/kaggle-load-benchmark-remote.py tools/llm/kaggle-overlap-load-remote.py tools/llm/kaggle-smoke-remote.py
-          python - <<'PY'
-          import pathlib
-          p=pathlib.Path("tools/llm")
-          shared,sep,_=(p/"kaggle-smoke-remote.py").read_text().partition("\ndef run():\n")
-          assert sep
-          compile(shared+"\n"+(p/"kaggle-overlap-load-remote.py").read_text(),"load-benchmark","exec")
-          PY
-      - name: Overlap parallel copy and GPU loading; probe Qwen split across both GPUs
+      - run: python -m pip install --disable-pip-version-check 'kaggle==2.2.5' 'kagglesdk==0.1.38' 'six==1.17.0' 'jupyter-kernel-client>=0.9,<1'
+      - name: Validate interactive benchmark
+        run: python -m py_compile tools/llm/kaggle-interactive-load.py tools/llm/kaggle-overlap-load-remote.py tools/llm/kaggle-smoke-remote.py
+      - name: Bounded T4 allocation and model loading using existing private notebook
         env:
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
-          RO_KAGGLE_CACHE_MODE: local
-          RO_KAGGLE_LOAD_ONLY: '1'
-          RO_KAGGLE_SESSION_MARKER: ${{ runner.temp }}/ro-kaggle-session.json
-          RO_KAGGLE_LOAD_PLAN: overlap_split
-          RO_KAGGLE_REQUIRE_TERMINAL_VERSION: '11'
-          RO_KAGGLE_POLL_ATTEMPTS: '260'
-          RO_KAGGLE_QUEUE_SECONDS: '600'
+          RO_KAGGLE_SESSION_MARKER: ${{ runner.temp }}/ro-interactive-session.json
           RO_KAGGLE_CACHE_REFS: '{"index":"ro-model-cache-index-7632129987aeab51","correct":"ro-model-cache-correct-7ec57c284e754dc5","verify":"ro-model-cache-verify-8b476883362d33e5","engine":"ro-model-cache-engine-3922428256e12f1f"}'
-        run: python -u tools/llm/kaggle-cache-submit.py
-      - name: Always reconcile remote session and scan account
+        run: python -u tools/llm/kaggle-interactive-load.py
+      - name: Always cancel exact session and confirm no remaining visible sessions
         if: ${{ always() }}
         env:
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
-          RO_KAGGLE_SESSION_MARKER: ${{ runner.temp }}/ro-kaggle-session.json
-        run: python -u tools/llm/kaggle-session-cleanup.py
+          RO_KAGGLE_SESSION_MARKER: ${{ runner.temp }}/ro-interactive-session.json
+        run: python -u tools/llm/kaggle-interactive-load.py --cleanup
