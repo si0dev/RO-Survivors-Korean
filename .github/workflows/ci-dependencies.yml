@@ -1,0 +1,73 @@
+name: Prepare reusable CI dependencies
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '15 1 * * *'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ci-dependencies.yml'
+      - 'tools/ci-dependencies.sh'
+      - 'tools/llm/colab-requirements.txt'
+  pull_request:
+    paths:
+      - '.github/workflows/ci-dependencies.yml'
+      - 'tools/ci-dependencies.sh'
+      - 'tools/llm/colab-requirements.txt'
+permissions:
+  contents: read
+concurrency:
+  group: ci-dependencies-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: bash -n tools/ci-dependencies.sh
+      - run: bash tools/ci-dependencies.sh restore python
+      - run: bash tools/ci-dependencies.sh restore browser
+      - run: bash tools/ci-dependencies.sh restore rclone
+      - run: |
+          colab --help >/dev/null
+          rclone version
+          python tools/llm/pipeline-test.py -v
+          node --input-type=module -e 'import {chromium} from "playwright"; const browser=await chromium.launch(); await browser.close()'
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: bash tools/ci-dependencies.sh publish python
+      - run: bash tools/ci-dependencies.sh publish browser
+      - run: bash tools/ci-dependencies.sh publish rclone
+      - name: Verify and publish a new Colab CLI version only
+        continue-on-error: true
+        env:
+          COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
+        run: bash tools/ci-dependencies.sh candidate python

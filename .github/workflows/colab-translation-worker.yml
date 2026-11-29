@@ -42,16 +42,14 @@ jobs:
         with:
           name: ro-translation-input
           path: ${{ runner.temp }}/translation-input
-      - name: Install verified runtime dependencies
-        run: |
-          python -m pip install -r tools/llm/colab-requirements.txt
-          python -m pip check
-          if ! command -v rclone >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq rclone; fi
-          mkdir -p "$HOME/.cache/ro-llm/rclone"
-          cd "$HOME/.cache/ro-llm/rclone"
-          curl -fsSL --retry 2 https://downloads.rclone.org/v1.70.3/SHA256SUMS -o SHA256SUMS
-          curl -fsSL --retry 2 https://downloads.rclone.org/v1.70.3/rclone-v1.70.3-linux-amd64.zip -o rclone-v1.70.3-linux-amd64.zip
-          grep -E '[[:space:]]\*?rclone-v1\.70\.3-linux-amd64\.zip$' SHA256SUMS | sha256sum -c -
+      - name: Restore python dependencies from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore python
+      - name: Restore rclone dependencies from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore rclone
       - name: Prepare shared Drive cache independently of ADC
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.DRIVE }}
