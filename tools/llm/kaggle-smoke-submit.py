@@ -55,9 +55,14 @@ def main():
             log("KAGGLE_NOTEBOOK_STATUS_HTTP_404")
         log("KAGGLE_NOTEBOOK_STATUS="+st)
         assert st in ("complete","error","cancelled","canceled","not_started","notstarted","failed","idle"),"NOTEBOOK_NOT_IDLE"
-        assert not any(meta.get(k) for k in ("competition_sources","kernel_sources","model_sources")),"NOTEBOOK_HAS_EXISTING_INPUTS"
+        # Kaggle returns [""] for an empty source list after dataset deletion.
+        def sources(key):
+            entries=meta.get(key) or []
+            assert isinstance(entries,list) and all(isinstance(v,str) for v in entries),"NOTEBOOK_INVALID_SOURCE_METADATA"
+            return {v.strip() for v in entries if v.strip()}
+        assert not any(sources(k) for k in ("competition_sources","kernel_sources","model_sources")),"NOTEBOOK_HAS_EXISTING_INPUTS"
         allowed_previous={owner+"/ro-kaggle-drive-test-46222294034"}
-        assert set(meta.get("dataset_sources") or []).issubset(allowed_previous),"NOTEBOOK_HAS_UNEXPECTED_DATASET_INPUTS"
+        assert sources("dataset_sources").issubset(allowed_previous),"NOTEBOOK_HAS_UNEXPECTED_DATASET_INPUTS"
         log("KAGGLE_NOTEBOOK_PRIVATE_DETAIL_CONFIRMED")
         conf=pathlib.Path(os.environ["RO_CACHE_TMP"])/"drive.conf"
         def rc(*args):return cmd("rclone","--config",str(conf),*args)
