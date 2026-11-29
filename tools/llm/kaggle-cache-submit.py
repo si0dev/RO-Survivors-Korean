@@ -35,6 +35,8 @@ def main():
     log("KAGGLE_PHASE=pull_notebook")
     run_id=os.environ["GITHUB_RUN_ID"]
     load_only=os.environ.get("RO_KAGGLE_LOAD_ONLY","0")=="1"
+    load_plan=os.environ.get("RO_KAGGLE_LOAD_PLAN","comparison")
+    assert load_plan in ("comparison","overlap_split"),"LOAD_PLAN_INVALID"
     resume_version=os.environ.get("RO_KAGGLE_RESUME_VERSION","")
     resume_run=os.environ.get("RO_KAGGLE_RESUME_RUN_ID","")
     assert bool(resume_version)==bool(resume_run),"RESUME_ID_PAIR_REQUIRED"
@@ -131,7 +133,8 @@ def main():
                 shared=(ROOT/"kaggle-smoke-remote.py").read_text()
                 helpers,sep,_=shared.partition("\ndef run():\n")
                 assert sep and "class Model:" in helpers,"GPU_LOADER_SOURCE_INVALID"
-                code="EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\n"+helpers+"\n"+(ROOT/"kaggle-load-benchmark-remote.py").read_text()
+                remote_name="kaggle-overlap-load-remote.py" if load_plan=="overlap_split" else "kaggle-load-benchmark-remote.py"
+                code="EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\n"+helpers+"\n"+(ROOT/remote_name).read_text()
             else:
                 # Embed exact repository source, not credentials, into a notebook cell.
                 modules={name:(ROOT/name).read_text() for name in ("pipeline.py","colab-translate.py","colab-review.py")}
@@ -193,7 +196,18 @@ def main():
             api.kernels_output(version_ref,str(out),file_pattern=r"(^|/)ro-kaggle-load-report\.json$",force=True,quiet=True)
             report=json.loads((out/"ro-kaggle-load-report.json").read_text())
             assert report["run_id"]==run_id and report["kind"]=="local_copy_and_gpu_load_only","LOAD_REPORT_INVALID"
-            assert report["inference_requests"]==0 and [r["workers"] for r in report["rounds"]]==[3,1],"LOAD_BENCHMARK_SCOPE_INVALID"
+            assert report["inference_requests"]==0 and [r["workers"] for r in report["rounds"]]==([3] if load_plan=="overlap_split" else [3,1]),"LOAD_BENCHMARK_SCOPE_INVALID"
+            if load_plan=="overlap_split":
+                r=report["rounds"][0]
+                assert r["mode"]=="parallel_copy_and_load" and r["dual_load_overlap_seconds"]>=0
+                probe=r["split_probe"]
+                assert probe["status"] in ("loaded","failed"),"SPLIT_PROBE_MISSING"
+                if probe["status"]=="loaded":
+                    m=probe["model"]
+                    assert m["gpu"]=="0+1" and m["offloaded_layers"][0]==m["offloaded_layers"][1]
+                    assert len(m["vram_by_gpu_mib"])==2 and min(m["vram_by_gpu_mib"].values())>0
+                    assert len(probe["all_three_snapshot"])==2
+                log("SPLIT_PROBE_RESULT="+json.dumps(probe,ensure_ascii=False))
             expected_models={a["key"]:a for a in assets if a["kind"]=="model"}
             assert set(expected_models)=={"index","correct","verify"}
             for r in report["rounds"]:
