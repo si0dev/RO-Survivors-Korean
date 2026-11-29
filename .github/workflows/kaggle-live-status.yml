@@ -1,4 +1,5 @@
 name: Kaggle live status probe
+# Query version 11 during resumed benchmark 4.
 # Inspect pending version 11 after bounded queue timeout.
 # Check remote session after local benchmark 3 polling timeout.
 # Read-only refresh for local disk benchmark.
