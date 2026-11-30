@@ -19,7 +19,7 @@ export function shouldScan({navigationType,build,translationVersion,previous}){
 }
 export const ENGINE_UPDATE_LABEL='새로운 한국어 패치가 있습니다. 클릭하여 업데이트해 주세요.';
 export function stateLabel({hasMissing,scanFailed}){
-  return scanFailed?'현재 한국어 패치의 최신 상태를 확인할 수 없습니다.':hasMissing?'일부 콘텐츠는 번역이 반영될 때까지 원문으로 표시됩니다.':'';
+  return scanFailed?'현재 한국어 패치의 최신 상태를 확인할 수 없습니다.':hasMissing?'일부 콘텐츠의 번역은 순차적으로 반영됩니다.':'';
 }
 // Dependency-injected storage/network/scan adapters.
 export function createSession({read,write,check,download,scan,notify,verify,onUpdate=()=>{}}){
