@@ -13,6 +13,15 @@ on:
       - '.github/workflows/auto-translate.yml'
   schedule:
     - cron: '30 2 * * *'
+  # Scheduled translation already scans both sources; only off-schedule wiki scans need a follow-up.
+  workflow_run:
+    workflows: ['Game and wiki extraction']
+    types: [completed]
+    branches: [main]
+  # Resume after an automated candidate PR merges, including game-only updates.
+  pull_request_target:
+    branches: [main]
+    types: [closed]
   pull_request:
     branches: [main]
     paths:
@@ -27,6 +36,10 @@ concurrency:
   cancel-in-progress: false
 jobs:
   contract:
+    if: >-
+      (github.event_name != 'workflow_run' && github.event_name != 'pull_request_target') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main' && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') && (github.event.workflow_run.event == 'push' || (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.display_title == 'Extraction / wiki'))) ||
+      (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'automation/translation-update')
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -110,9 +123,27 @@ jobs:
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          MERGED_PR: ${{ github.event.pull_request.number || '' }}
         run: |
+          set -euo pipefail
           count=$(gh pr list --state open --head automation/translation-update --json number --jq length)
-          echo "run=$([[ $count == 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          if [[ "$count" != 0 ]]; then
+            echo '::notice::Translation deferred: an automated update PR is open. Recheck after merge or at the next scheduled run.'
+            echo 'run=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$EVENT_NAME" == pull_request_target ]]; then
+            # A wiki-related merge also triggers Extraction / wiki; its completion owns the follow-up.
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$MERGED_PR/files" --jq '.[].filename')
+            if grep -Fxq -e tools/extract-wiki.mjs -e translations/wiki-fixed.json -e translations/wiki-variable.json -e translations/common.json <<< "$files"; then
+              echo '::notice::Translation recheck delegated to the wiki verification completion to avoid a duplicate scan.'
+              echo 'run=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo 'run=true' >> "$GITHUB_OUTPUT"
+          echo 'Checking live game and wiki against current translations.'
       - name: Restore rclone dependencies from release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -140,7 +171,7 @@ jobs:
           set -euo pipefail
           umask 077
           source=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
-          jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name == $repo and .head_branch == "main" and .path == ".github/workflows/auto-translate.yml" and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")' <<< "$source" >/dev/null
+          jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name == $repo and .head_branch == "main" and .path == ".github/workflows/auto-translate.yml" and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch" or .event == "workflow_run" or .event == "pull_request_target")' <<< "$source" >/dev/null
           jq -e '.status == "completed"' <<< "$source" >/dev/null
           source_sha=$(jq -er .head_sha <<< "$source")
           [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]]
@@ -174,6 +205,7 @@ jobs:
           node tools/llm/update.mjs plan "$UPDATE_DIR" "$LLM_DIR"
           pending=$(node -p 'require(process.env.LLM_DIR+"/pending.json").length')
           echo "pending=$pending" >> "$GITHUB_OUTPUT"
+          echo "Translation candidates requiring model processing: $pending"
       - name: Seal immutable production plan
         if: steps.plan.outcome == 'success'
         env:
