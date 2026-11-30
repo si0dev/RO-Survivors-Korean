@@ -1,4 +1,4 @@
-import {extractSnapshot,identify,compare,sha256,validateRecords,wikiTranslationLookup} from './core.mjs';
+import {extractSnapshot,identify,compare,sha256,validateRecords,wikiTranslationLookup,approvedSourceIndex,resolvedRecord} from './core.mjs';
 import {createSession,UPDATE_INTERVAL_MS,TRANSLATION_CHECK_INTERVAL_MS,compareTranslationVersions,ENGINE_UPDATE_LABEL,createEngineUpdate,stateLabel} from './session.mjs';
 import {installLanguageAdapter} from './language-adapter.mjs';
 
@@ -287,9 +287,11 @@ async function scanPack(main,pack){
 }
 export function buildScanDictionary(rows,historical,pack){
   const byKey=Object.create(null),newsDictionary=Object.create(null),nameDictionary=Object.create(null),english=new Map(),conflicts=new Set();
+  const index=approvedSourceIndex(pack.entries),supplemental=[];
   for(const row of [...rows,...historical]){
-    const record=pack.entries[row.id];
+    const record=resolvedRecord(row,pack.entries,index);
     const ko=record?.sourceHash===row.sourceHash?record.ko:null;
+    if(row.kind==='inline'){if(ko)supplemental.push({row,ko});continue;}
     if(row.kind==='news'){
       if(ko)newsDictionary[row.key]=ko;
       continue;
@@ -303,6 +305,12 @@ export function buildScanDictionary(rows,historical,pack){
     }
   }
   for(const [key,ko] of english)if(!conflicts.has(key)&&!Object.hasOwn(byKey,key))byKey[key]=ko;
+  const aliases=new Map(),ambiguous=new Set();
+  for(const {row,ko} of supplemental)for(const key of [row.key,...(row.aliases??[])]){
+    if(aliases.has(key)&&aliases.get(key)!==ko)ambiguous.add(key);
+    else aliases.set(key,ko);
+  }
+  for(const [key,ko] of aliases)if(!ambiguous.has(key)&&!conflicts.has(key)&&!Object.hasOwn(byKey,key))byKey[key]=ko;
   return {...compare(rows,pack.entries),dictionary:byKey,newsDictionary,nameDictionary};
 }
 export async function startBrowser(embedded,engineVersion){
