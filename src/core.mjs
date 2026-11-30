@@ -276,10 +276,19 @@ export function validateRecords(data){
 
  // Wiki strings are separate from the game's shared language table. Store only
  // the source hash and translated value; do not publish the raw source dump.
+// Exact runtime aliases confirmed by paired English/Korean wiki scans.
+// Keep the canonical source record authoritative, including later corrections.
+const WIKI_RENDERED_SOURCE_ALIASES=Object.freeze({
+  // jewels / wk-detail/6/1/0, build bebd56ab3, verified pair in Actions run 46497567166.
+  'c83b22f103a9c101db381cc43ba7df361f0d118d6aec173b8da23032a894abb6':'056a42c9cf0836c857d58c3e0d4a4c3ccdb757daf65e2167ffe457370b48d9df'
+});
 export function wikiTranslationLookup(pack){
   const result=Object.create(null);
   for(const entry of Object.values(pack?.entries??{})){
     if(entry.scope==='wiki')result[entry.sourceHash]=entry.ko;
+  }
+  for(const [rendered,source] of Object.entries(WIKI_RENDERED_SOURCE_ALIASES)){
+    if(!Object.hasOwn(result,rendered)&&Object.hasOwn(result,source))result[rendered]=result[source];
   }
   return result;
 }
@@ -388,46 +397,17 @@ export function createWikiTranslator(entries,labels={}){
     if(restored.ambiguous||restored.value!==undefined)return restored.value;
     // Match the longest known native label at each position, including
     // unquoted names, stat labels and partially translated descriptions.
-    const segments=[];
+    let candidates=[''],offset=0,matches=0;
     for(let i=0;i<normalized.length;){
       const key=byInitial.get(normalized[i])?.find(k=>normalized.startsWith(k,i));
       if(!key){i++;continue;}
-      segments.push({start:i,key});
-      i+=key.length;
+      const options=[key,...reverse.get(key)];
+      if(++matches>8||candidates.length*options.length>256)return undefined;
+      candidates=candidates.flatMap(prefix=>options.map(option=>prefix+normalized.slice(offset,i)+option));
+      i+=key.length;offset=i;
     }
-    if(!segments.length)return undefined;
-    const rebuild=choose=>{
-      let value='',offset=0;
-      for(const {start,key} of segments){
-        value+=normalized.slice(offset,start)+choose(key);
-        offset=start+key.length;
-      }
-      return value+normalized.slice(offset);
-    };
-    let count=1;
-    for(const {key} of segments)count*=1+reverse.get(key).size;
-    if(segments.length<=8&&count<=LIMIT){
-      let candidates=[''],offset=0;
-      for(const {start,key} of segments){
-        candidates=candidates.flatMap(prefix=>[key,...reverse.get(key)].map(option=>prefix+normalized.slice(offset,start)+option));
-        offset=start+key.length;
-      }
-      return (await approved(candidates.map(prefix=>prefix+normalized.slice(offset)),normalized)).value;
-    }
-    // Long prose can repeat the same native label many times. Apply a
-    // consistent reverse choice per distinct label instead of branching at
-    // every occurrence. Never accept an unapproved hash or conflicting result.
-    const keys=[...new Set(segments.map(({key})=>key))];
-    const originalCount=keys.reduce((n,key)=>n*reverse.get(key).size,1);
-    const optionalCount=keys.reduce((n,key)=>n*(1+reverse.get(key).size),1);
-    if(originalCount>LIMIT)return undefined;
-    const includeIdentity=optionalCount<=LIMIT;
-    let assignments=[new Map()];
-    for(const key of keys){
-      const options=includeIdentity?[key,...reverse.get(key)]:[...reverse.get(key)];
-      assignments=assignments.flatMap(map=>options.map(option=>new Map([...map,[key,option]])));
-    }
-    return (await approved(assignments.map(map=>rebuild(key=>map.get(key))),normalized)).value;
+    if(!matches)return undefined;
+    return (await approved(candidates.map(prefix=>prefix+normalized.slice(offset)),normalized)).value;
   }
   return async value=>{
     if(typeof value!=='string'||!value.trim())return undefined;
