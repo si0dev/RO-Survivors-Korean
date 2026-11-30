@@ -128,6 +128,26 @@ export function extractStoryNames(source) {
   return [...names];
 }
 
+// Multilingual object literals and five-language inline calls bypass the
+// central language table. Extract only structurally explicit translations.
+export function extractInlineTranslations(code){
+  const literal=String.raw`("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')`;
+  const rows=[];
+  const objects=new RegExp('\\bes\\s*:\\s*'+literal+'\\s*,\\s*en\\s*:\\s*'+literal,'g');
+  for(const m of code.matchAll(objects)){
+    const key=decodeString(m[1]),en=decodeString(m[2]);
+    if(key.trim()&&en.trim())rows.push({kind:'ui',key,en});
+  }
+  const calls=new RegExp('\\b[\\w$]+\\s*\\(\\s*'+Array(5).fill(literal).join('\\s*,\\s*')+'\\s*\\)','g');
+  for(const m of code.matchAll(calls)){
+    const [key,en,zh,pt,ja]=m.slice(1).map(decodeString);
+    // Recognize the actual five-locale call convention, not arbitrary calls.
+    if(!key.trim()||!en.trim()||!/\p{Script=Han}/u.test(zh)||!/[ぁ-ゖァ-ヺ\p{Script=Han}]/u.test(ja))continue;
+    rows.push({kind:'ui',key,en});
+  }
+  return rows;
+}
+
 export function extractSnapshot(files) {
   const js=files.filter(f=>/\.m?js$/i.test(new URL(f.url).pathname) && typeof f.content==='string');
   const builds=new Set(js.map(f=>f.content.match(/RO Survivors[^*\n]*?Build\s+([0-9a-f]{7,64})\b/i)?.[1]).filter(Boolean));
