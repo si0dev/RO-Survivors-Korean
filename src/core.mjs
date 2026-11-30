@@ -132,15 +132,19 @@ export function extractSnapshot(files) {
   const js=files.filter(f=>/\.m?js$/i.test(new URL(f.url).pathname) && typeof f.content==='string');
   const builds=new Set(js.map(f=>f.content.match(/RO Survivors[^*\n]*?Build\s+([0-9a-f]{7,64})\b/i)?.[1]).filter(Boolean));
   if(builds.size!==1) throw Error('Game build absent or inconsistent');
+  const uiByKey=new Map(),names=new Set();
+  let tableCount=0;
   for (const {content:code} of js) {
-    const m=code.match(new RegExp('\\bes\\s*:\\s*null\\s*,\\s*en\\s*:\\s*('+ident+')\\s*,\\s*"zh-TW"\\s*:\\s*('+ident+')\\s*,\\s*"pt-BR"\\s*:\\s*('+ident+')\\s*,\\s*ja\\s*:\\s*('+ident+')'));
-    if (!m) continue;
+    const matches=code.matchAll(new RegExp('\\bes\\s*:\\s*null\\s*,\\s*en\\s*:\\s*('+ident+')\\s*,\\s*"zh-TW"\\s*:\\s*('+ident+')\\s*,\\s*"pt-BR"\\s*:\\s*('+ident+')\\s*,\\s*ja\\s*:\\s*('+ident+')','g'));
+    for(const m of matches){
+    tableCount++;
     const maps=m.slice(1).map(id=>findMap(code,id));
     const keys=new Set(maps.flatMap(x=>Object.keys(x.map)));
-    const ui=[...keys].sort().map(key=>({kind:'ui',key,en:maps[0].map[key]??null}));
-    // MATK is a literal status label outside the shared language table.
-    if(!keys.has('MATK')&&js.some(({content})=>/\[\s*"MATK"\s*,/.test(content)))ui.push({kind:'ui',key:'MATK',en:'MATK'});
-    const names=new Set();
+    for(const key of keys){
+      const en=maps[0].map[key]??null,old=uiByKey.get(key);
+      if(old!==undefined&&old!==null&&en!==null&&old!==en)throw Error('Conflicting English language-table key: '+key);
+      if(old==null)uiByKey.set(key,en);
+    }
     for(const map of maps){
       const following=code.slice(map.end,map.end+100).match(new RegExp('^\\s*,\\s*'+ident+'\\s*=\\s*\\{'));
       if(!following) throw Error('Adjacent name map not found');
@@ -148,8 +152,14 @@ export function extractSnapshot(files) {
       if(Object.keys(next.map).length<100) throw Error('Unexpected name map size');
       for(const key of Object.keys(next.map)) names.add(key);
     }
-    // These are additional static names, not a complete item/monster inventory.
-    for(const m of code.matchAll(/\b[A-Za-z_$][\w$]*\(\{id:"([^"]+)",name:"([^"]+)"/g)) names.add(m[2]);
+    }
+  }
+  if(!tableCount)throw Error('Unsupported game language-table layout');
+  const keys=new Set(uiByKey.keys());
+  const ui=[...uiByKey].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([key,en])=>({kind:'ui',key,en}));
+  // MATK and additional static names may be in any reachable bundle.
+  if(!keys.has('MATK')&&js.some(({content})=>/\[\s*"MATK"\s*,/.test(content)))ui.push({kind:'ui',key:'MATK',en:'MATK'});
+  for(const {content:code} of js)for(const m of code.matchAll(/\b[A-Za-z_$][\w$]*\(\{id:"([^"]+)",name:"([^"]+)"/g))names.add(m[2]);
     // Stat affixes are literal name suffixes outside the normal language table.
     for(const {content:source} of js){
       for(const match of source.matchAll(/\b(?:str|agi|vit|int|dex|luk)\s*:\s*\{\s*bonus\s*:\s*[\w$]+\s*,\s*suffix\s*:\s*"([^"]+)"/g))names.add(match[1]);
@@ -172,9 +182,7 @@ export function extractSnapshot(files) {
       const latestKeys=new Set(latestNews.map(row=>row.key));
       newsHistory=[...new Map(releases.slice(1).flatMap(release=>release.rows).filter(row=>!latestKeys.has(row.key)).map(row=>[row.key,row])).values()];
     } catch {newsScanFailed=true;}
-    return {build:[...builds][0],rows:[...ui,...[...names].sort().map(key=>({kind:'name',key,en:key})),...latestNews],newsHistory,newsRelease,newsScanFailed};
-  }
-  throw Error('Unsupported game language-table layout');
+    return {build:[...builds][0],rows:[...ui,...[...names].sort().map(key=>({kind:'name',key,en:key})),...latestNews],newsHistory,newsRelease,newsScanFailed,tableCount};
 }
 export async function sha256(value){
   const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value));
