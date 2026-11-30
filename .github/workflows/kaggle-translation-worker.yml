@@ -1,0 +1,72 @@
+name: Kaggle primary translation worker
+on:
+  workflow_call:
+    secrets:
+      KAGGLE:
+        required: true
+      DRIVE:
+        required: true
+    outputs:
+      availability:
+        value: ${{ jobs.worker.outputs.availability }}
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      availability: ${{ steps.translate.outputs.availability }}
+    env:
+      RO_KAGGLE_CACHE_REFS: '{"index":"ro-model-cache-index-7632129987aeab51","correct":"ro-model-cache-correct-7ec57c284e754dc5","verify":"ro-model-cache-verify-8b476883362d33e5","engine":"ro-model-cache-engine-3922428256e12f1f"}'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v7
+        with:
+          name: ro-translation-input
+          path: ${{ runner.temp }}/translation-input
+      - name: Initialize private paths
+        run: |
+          echo "RO_KAGGLE_LLM_DIR=$RUNNER_TEMP/ro-update-llm" >> "$GITHUB_ENV"
+          echo "RO_KAGGLE_SESSION_MARKER=$RUNNER_TEMP/ro-kaggle-production-session.json" >> "$GITHUB_ENV"
+      - name: Install isolated tested Kaggle client dependencies
+        run: python -m pip install --disable-pip-version-check 'kaggle==2.2.5' 'kagglesdk==0.1.38' 'six==1.17.0' 'jupyter-kernel-client==0.15.0'
+      - name: Restore sealed production plan
+        env:
+          AUDIT_SEAL_SECRET: ${{ secrets.DRIVE }}
+        run: node tools/llm/update-transfer.mjs unpack-plan "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/ro-update" "$RO_KAGGLE_LLM_DIR"
+      - name: Translate using three resident GPU models
+        id: translate
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE }}
+        run: |
+          umask 077
+          python -u tools/llm/kaggle-worker.py
+      - name: Always reconcile exact session and verify account idle
+        if: always() && steps.translate.outcome != 'skipped'
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE }}
+        run: python -u tools/llm/kaggle-worker.py --cleanup
+      - name: Seal verified results
+        if: steps.translate.outputs.availability == 'allocated'
+        env:
+          AUDIT_SEAL_SECRET: ${{ secrets.DRIVE }}
+        run: node tools/llm/update-transfer.mjs pack-result "$RO_KAGGLE_LLM_DIR" "$RUNNER_TEMP/translation-result"
+      - uses: actions/upload-artifact@v6
+        if: steps.translate.outputs.availability == 'allocated'
+        with:
+          name: ro-translation-result
+          path: ${{ runner.temp }}/translation-result/
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RO_KAGGLE_LLM_DIR"
