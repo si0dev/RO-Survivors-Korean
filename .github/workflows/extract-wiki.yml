@@ -95,6 +95,29 @@ jobs:
           const current=await sourceSnapshot({kind:'main',url:currentMain,build:snapshot.build,content:files.find(f=>f.url===currentMain).content},async url=>files.find(f=>f.url===url)?.content??await get(url));
           const identified=await Promise.all(current.rows.map(identify));
           const {nameDictionary}=buildScanDictionary(identified,[],records);
+
+          // Check approved primary keys in both real runtime dictionaries.
+          // Ambiguous supplemental aliases are counted separately, never guessed.
+          let checkedPrimary=0,missingPrimary=0,inlineConflicts=0;
+          for(const scoped of [current,await sourceSnapshot({kind:'talents',url:findPageBundle(files.map(f=>f.url),origin+'/talents.html'),build:snapshot.build,content:files.find(f=>f.url===findPageBundle(files.map(f=>f.url),origin+'/talents.html')).content},async url=>files.find(f=>f.url===url)?.content??await get(url))]){
+            const ids=await Promise.all(scoped.rows.map(identify));
+            const hist=await Promise.all(scoped.newsHistory.map(identify));
+            const built=buildScanDictionary(ids,hist,records);
+            for(const r of [...ids,...hist]){
+              const approved=records.entries[r.id];
+              if(!approved||approved.sourceHash!==r.sourceHash)continue;
+              const target=r.kind==='news'?built.newsDictionary:r.kind==='name'?built.nameDictionary:built.dictionary;
+              if(r.kind==='inline'){
+                if(target[r.key]!==approved.ko&&!(r.aliases??[]).some(key=>target[key]===approved.ko))inlineConflicts++;
+                continue;
+              }
+              checkedPrimary++;
+              if(target[r.key]!==approved.ko){missingPrimary++;console.log('APPLICATION_GAP '+JSON.stringify({id:r.id,kind:r.kind,sourceHash:r.sourceHash}));}
+            }
+          }
+          console.log('APPLICATION_AUDIT '+JSON.stringify({checkedPrimary,missingPrimary,inlineConflicts}));
+          if(!checkedPrimary||missingPrimary)throw Error('Approved runtime dictionary key missing or mismatched');
+
           const suffixes=[...new Set(files.flatMap(f=>/\.m?js$/.test(new URL(f.url).pathname)?[...f.content.matchAll(/\b(?:str|agi|vit|int|dex|luk)\s*:\s*\{\s*bonus\s*:\s*[\w$]+\s*,\s*suffix\s*:\s*"([^"]+)"/g)].map(m=>m[1]):[]))];
           if(!suffixes.length)throw Error('Stat affix source not found');
           const manifest=JSON.parse(files.find(f=>/\/assets\/manifest\.json$/.test(new URL(f.url).pathname)).content);
