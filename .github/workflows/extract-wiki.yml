@@ -80,6 +80,21 @@ jobs:
           if(snapshot.newsScanFailed) throw Error('Latest news extraction failed');
           const records=await loadRecords();
           const rows=await worklist(snapshot,records.entries);
+
+          // Temporary scoped diagnostic; no source files or full tables are retained.
+          const related=/venganza|vengeance|revenge|revancha|represalia|retaliation/i;
+          for(const row of rows.filter(r=>related.test(r.key)||related.test(r.en??'')||r.ko==='복수')) {
+            console.log('VENGEANCE_ROW '+JSON.stringify({kind:row.kind,key:row.key,en:row.en,id:row.id,sourceHash:row.sourceHash,status:row.status,ko:row.ko}));
+          }
+          const contexts=new Set();
+          for(const f of files.filter(f=>/\.m?js$/.test(new URL(f.url).pathname))) {
+            for(const m of f.content.matchAll(/(?:venganza|vengeance|revenge|revancha|represalia|retaliation)/gi)) {
+              const snippet=f.content.slice(Math.max(0,m.index-130),m.index+190);
+              if(/dificult|difficulty|slider|stage|etapa|monster|monstru|enemy|enemig/i.test(snippet)) contexts.add(snippet);
+            }
+          }
+          for(const context of [...contexts].slice(0,24)) console.log('VENGEANCE_CONTEXT '+JSON.stringify(context));
+
           console.log('SUMMARY '+JSON.stringify({build:snapshot.build,release:snapshot.newsRelease,errors,newsScanFailed:snapshot.newsScanFailed,total:rows.length,missing:rows.filter(r=>r.status==='missing').length,changed:rows.filter(r=>r.status==='changed').length}));
           // Verify composed equipment labels against current public resources, without retaining the source.
           const {buildScanDictionary}=await import('./src/browser.mjs');
