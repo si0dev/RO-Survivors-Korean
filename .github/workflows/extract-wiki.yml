@@ -28,7 +28,6 @@ on:
       - '.github/workflows/extract-wiki.yml'
 permissions:
   contents: read
-  actions: read
 jobs:
   probe:
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'game') || github.event_name == 'pull_request' }}
@@ -39,12 +38,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
-      - name: Audit historical production and extraction runs
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?created=2026-11-26..2026-11-30&per_page=100" --jq '.workflow_runs[] | select((.name + " " + .path) | test("translation update|auto-translate|Extraction / game|extract-wiki";"i")) | {id,name,display_title,event,created_at,conclusion,head_sha,path}' | while IFS= read -r line; do echo "HISTORY_RUN $line"; done
       - name: Fetch public game resources and parse in memory
         shell: bash
         run: |
@@ -87,6 +80,11 @@ jobs:
           if(snapshot.newsScanFailed) throw Error('Latest news extraction failed');
           const records=await loadRecords();
           const rows=await worklist(snapshot,records.entries);
+          const {readNewsReleases}=await import('./src/core.mjs');
+          const historical=readNewsReleases(files).find(r=>/^Beta 0\.8\.6\b/.test(r.title));
+          if(!historical)throw Error('Expected 0.8.6 release missing');
+          for(const row of await worklist({rows:historical.rows},records.entries)) if(row.status!=='translated') console.log('BACKFILL '+JSON.stringify({kind:row.kind,key:row.key,en:row.en,id:row.id,sourceHash:row.sourceHash}));
+          for(const row of rows.filter(r=>r.status!=='translated')) console.log('BACKFILL '+JSON.stringify({kind:row.kind,key:row.key,en:row.en,id:row.id,sourceHash:row.sourceHash}));
           console.log('SUMMARY '+JSON.stringify({build:snapshot.build,release:snapshot.newsRelease,errors,newsScanFailed:snapshot.newsScanFailed,total:rows.length,missing:rows.filter(r=>r.status==='missing').length,changed:rows.filter(r=>r.status==='changed').length}));
           // Verify composed equipment labels against current public resources, without retaining the source.
           const {buildScanDictionary}=await import('./src/browser.mjs');
