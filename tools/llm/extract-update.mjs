@@ -30,10 +30,23 @@ else{
  const snapshots=await Promise.all([sourceSnapshot(main,get),sourceSnapshot(talents,get)]);
  if(snapshots[0].newsScanFailed)throw Error('Latest news extraction failed');
  const unique=new Map();
+ // Beta 0.8.2 is the fully translated historical baseline. Retain the
+ // latest release and every newer historical release, including ones
+ // that were never selected before another game update arrived.
+ const historical=snapshots[0].newsHistory??[];
+ const boundary=historical.findIndex(row=>/^Beta 0\.8\.2 — /.test(row.key));
+ const recent=boundary<0?historical:historical.slice(0,boundary);
  for(const snapshot of snapshots)for(const row of all?[...snapshot.rows,...snapshot.newsHistory]:snapshot.rows){
   const r=await identify(row);
   if(unique.has(r.id)&&unique.get(r.id).sourceHash!==r.sourceHash)throw Error('Conflicting source ID');
   unique.set(r.id,r);
+ }
+ if(!all){
+  for(const row of recent){
+   const r=await identify(row);
+   if(unique.has(r.id)&&unique.get(r.id).sourceHash!==r.sourceHash)throw Error('Conflicting historical news ID');
+   unique.set(r.id,r);
+  }
  }
  const records=await loadRecords();
  const rows=all?[...unique.values()]:(await worklist({rows:[...unique.values()]},records.entries)).filter(r=>r.status!=='translated');
