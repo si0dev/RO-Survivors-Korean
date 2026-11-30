@@ -208,7 +208,7 @@ const reviewed=[
    "{0}",
    "{1}"
   ],
-  "깊은 냉기: 적이 동빙 상태가 아니어도 타격마다 {0}% 확률로 {1}%의 깊은 빙결 피해(두 배 피해)를 가합니다"
+  "깊은 냉기: 적이 동빙 상태가 아니어도 적중할 때마다 {0}% 확률로 {1}%의 깊은 빙결 피해(두 배 피해)를 가합니다"
  ],
  [
   "00489b72ada5c5262b5be83d3221956901a69965b32d711ae2429bc15e1d3afe",
@@ -372,7 +372,7 @@ const reviewed=[
   "2199501daac069eee92243e3c65c09419e6715f913d143db9c51fbba1badc37a",
   "5e8c8418341be999457acdb5886d5dae381c7393dc5006fbfc7160aad7716f63",
   [],
-  "콜드 볼트의 신(깊은 냉기): 타격마다 20% 확률(랭크당 +10%)로 적이 동빙 상태가 아니어도 100% 위력의 깊은 빙결 효과가 발동하여 두 배의 피해를 줍니다. 기존 축적된 서리 효과를 대체합니다."
+  "콜드 볼트의 신(깊은 냉기): 적중할 때마다 20% 확률(랭크당 +10%)로 적이 동빙 상태가 아니어도 100% 위력의 깊은 빙결 효과가 발동하여 두 배의 피해를 줍니다. 기존 축적된 서리 효과를 대체합니다."
  ],
  [
   "cb7ab7cb46abdf0093b74071a26a1d8190290aa988d64648631e18df0cf40de2",
@@ -627,4 +627,27 @@ test('Retired wiki drop labels are absent and retain their approved source hashe
   assert.equal(Object.hasOwn(pack.entries,id),false,id);
   assert.equal(catalog.retired[id],hash,id);
  }
+});
+
+// Manual Hit/Strike terminology review against the live source hashes.
+test('Hit and Strike terminology remains distinct',async()=>{
+ const {entries}=await loadRecords();
+ assert.equal(entries["50520fa5cb68065eb3d5ca5a83d36fe7bcbfd00b030975ed612997d61121dfcd"].sourceHash,"c8a66c7447c7974af98c5b0db84edb125c70e99224639720d787e85a4129b97d");
+ assert.equal(entries["50520fa5cb68065eb3d5ca5a83d36fe7bcbfd00b030975ed612997d61121dfcd"].ko,"공격 적중 시 스턴");
+ assert.equal(entries["3dfa241a33d17169a62eea059fb365189a2bb4ff7a4c55e373819b39638acd9d"].sourceHash,"1b7cc2d0717dbb4dc44d509c39291b3799da17afeac18c42f58e69d5f067e402");
+ assert.equal(entries["3dfa241a33d17169a62eea059fb365189a2bb4ff7a4c55e373819b39638acd9d"].ko,"원거리 타격");
+ assert.equal(entries["3574ae8bcdba57f5405e0a7462dcb479d484b6f2e6ac277ec6d1024836579192"].sourceHash,"dadd5d17c20fcf60cc6a3a297cdac1ef191d58cc2f78cd0928f60c286cb9d1ca");
+ assert.equal(entries["3574ae8bcdba57f5405e0a7462dcb479d484b6f2e6ac277ec6d1024836579192"].ko,"최대 단일 피해량");
+ assert.equal(entries["4d348906482018b6c2f0c4e396bbd72be616c032baf0c59d6c57a45d5d8b7d3e"].sourceHash,"4e3a3714e64aed23bbfb4b73cf1b395144a77dbeef438ac01c5a06f848a881a6");
+ assert.equal(entries["4d348906482018b6c2f0c4e396bbd72be616c032baf0c59d6c57a45d5d8b7d3e"].ko,"정밀 타격");
+ assert.equal(entries["cafbe56d6dda948d7b0045615d7d954eaa32b68f265e5f40ee4860b9b5df7e1f"].sourceHash,"c3dfad57c3e7e2d687786eca5e90673ee0b299484f420901d012f09f16bca172");
+ assert.equal(entries["cafbe56d6dda948d7b0045615d7d954eaa32b68f265e5f40ee4860b9b5df7e1f"].ko,"적중 1회당 피해량");
+ assert.equal(entries["9e5e17990c9a7c2b75fd5d670311122422b7861bce2113f0b3e75f02512ff33a"].sourceHash,"8a043f55ef38458453a5d90a4a8528f6aeef45cbf281fdaf0413fb7cbf9f3058");
+ assert.equal(entries["9e5e17990c9a7c2b75fd5d670311122422b7861bce2113f0b3e75f02512ff33a"].ko,"적중");
+ assert.equal(entries["a0e780204af88c55c3cdb83ff84a61c1117d820e21e62b938e6b3f0baaaa8e7e"].sourceHash,"f653818a31f33d5ad71ebe3136dc492c04b86763723efa0e54ff9aad64add352");
+ assert.equal(entries["a0e780204af88c55c3cdb83ff84a61c1117d820e21e62b938e6b3f0baaaa8e7e"].ko,"부채꼴 타격");
+ assert.equal(entries["c8408fa4619c6e15b282e105a9a02ad60ad75b48724d3d99176681a62af1cbe3"].sourceHash,"92c872eb9eff1c86014894c6f5795808a22789c9f128b976fa98c196e66caf7f");
+ assert.equal(entries["c8408fa4619c6e15b282e105a9a02ad60ad75b48724d3d99176681a62af1cbe3"].ko,"타격");
+ assert.equal(entries["ebd76551a8eb9db96bbdeb866b674f4a9a2a6d49df51109ae253ec87dd808570"].sourceHash,"1b7cc2d0717dbb4dc44d509c39291b3799da17afeac18c42f58e69d5f067e402");
+ assert.equal(entries["ebd76551a8eb9db96bbdeb866b674f4a9a2a6d49df51109ae253ec87dd808570"].ko,"원거리 타격");
 });
