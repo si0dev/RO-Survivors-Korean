@@ -18,6 +18,8 @@ on:
       # Separate live verification is reserved for extraction/runtime code changes.
       - 'tools/extract-wiki.mjs'
       - 'src/core.mjs'
+      - 'src/browser.mjs'
+      - 'tools/llm/extract-update.mjs'
       - 'src/language-adapter.mjs'
       - 'tools/records.mjs'
       - 'tools/build.mjs'
@@ -26,6 +28,9 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/extract-wiki.yml'
+      - 'src/core.mjs'
+      - 'src/browser.mjs'
+      - 'tools/llm/extract-update.mjs'
 permissions:
   contents: read
 jobs:
@@ -81,7 +86,6 @@ jobs:
           const records=await loadRecords();
           const rows=await worklist(snapshot,records.entries);
           console.log('EXTRACT_COVERAGE '+JSON.stringify({tables:snapshot.tableCount,inline:snapshot.inlineCount,modules:files.filter(f=>/\.m?js$/.test(new URL(f.url).pathname)).length}));
-          for(const r of rows.filter(r=>r.status!=='translated'))console.log('MANUAL_PENDING '+JSON.stringify({kind:r.kind,key:r.key,en:r.en,id:r.id,sourceHash:r.sourceHash,status:r.status}));
 
           console.log('SUMMARY '+JSON.stringify({build:snapshot.build,release:snapshot.newsRelease,errors,newsScanFailed:snapshot.newsScanFailed,total:rows.length,missing:rows.filter(r=>r.status==='missing').length,changed:rows.filter(r=>r.status==='changed').length}));
           // Verify composed equipment labels against current public resources, without retaining the source.
@@ -129,6 +133,14 @@ jobs:
           for(const [id,r] of unmatched)console.log('UNMATCHED '+JSON.stringify({id,sourceHash:r.sourceHash}));
           for(const row of rows.filter(r=>r.status!=='translated')) console.log('WORKROW '+JSON.stringify({id:row.id,sourceHash:row.sourceHash,status:row.status}));
           NODE
+      - name: Compare production inventory with live extraction
+        shell: bash
+        run: |
+          set -euo pipefail
+          p=$(mktemp)
+          trap 'rm -f "$p"' EXIT
+          node tools/llm/extract-update.mjs "$p"
+          node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log("PRODUCTION_PENDING="+d.rows.length)' "$p"
   extract-wiki:
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'wiki') || github.event_name == 'push' }}
     concurrency:
