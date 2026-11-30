@@ -95,6 +95,7 @@ jobs:
           const current=await sourceSnapshot({kind:'main',url:currentMain,build:snapshot.build,content:files.find(f=>f.url===currentMain).content},async url=>files.find(f=>f.url===url)?.content??await get(url));
           const identified=await Promise.all(current.rows.map(identify));
           const {nameDictionary}=buildScanDictionary(identified,[],records);
+
           const suffixes=[...new Set(files.flatMap(f=>/\.m?js$/.test(new URL(f.url).pathname)?[...f.content.matchAll(/\b(?:str|agi|vit|int|dex|luk)\s*:\s*\{\s*bonus\s*:\s*[\w$]+\s*,\s*suffix\s*:\s*"([^"]+)"/g)].map(m=>m[1]):[]))];
           if(!suffixes.length)throw Error('Stat affix source not found');
           const manifest=JSON.parse(files.find(f=>/\/assets\/manifest\.json$/.test(new URL(f.url).pathname)).content);

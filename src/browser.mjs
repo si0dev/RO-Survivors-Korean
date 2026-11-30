@@ -313,6 +313,25 @@ export function buildScanDictionary(rows,historical,pack){
   for(const [key,ko] of aliases)if(!ambiguous.has(key)&&!conflicts.has(key)&&!Object.hasOwn(byKey,key))byKey[key]=ko;
   return {...compare(rows,pack.entries),dictionary:byKey,newsDictionary,nameDictionary};
 }
+export function auditRuntimeDictionary(rows,historical,pack){
+ const built=buildScanDictionary(rows,historical,pack),index=approvedSourceIndex(pack.entries);
+ let checkedPrimary=0,checkedInline=0;
+ const primaryGaps=[],inlineConflicts=[];
+ for(const r of [...rows,...historical]){
+  const approved=resolvedRecord(r,pack.entries,index);
+  if(!approved||approved.sourceHash!==r.sourceHash)continue;
+  const target=r.kind==='news'?built.newsDictionary:r.kind==='name'?built.nameDictionary:built.dictionary;
+  if(r.kind==='inline'){
+   checkedInline++;
+   if(target[r.key]!==approved.ko&&!(r.aliases??[]).some(k=>target[k]===approved.ko))inlineConflicts.push(r.id);
+  }else{
+   checkedPrimary++;
+   if(target[r.key]!==approved.ko)primaryGaps.push(r.id);
+  }
+ }
+ return {checkedPrimary,checkedInline,primaryGaps,inlineConflicts};
+}
+
 export async function startBrowser(embedded,engineVersion){
   if(document.readyState==='loading')await new Promise(resolve=>document.addEventListener('DOMContentLoaded',resolve,{once:true}));
   if(!document.body)return;

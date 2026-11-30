@@ -69,3 +69,20 @@ test('pet descriptions translate verified interpolated names without changing ot
  assert.equal(tr('무속성',tier),'보통');
  assert.equal(tr('무속성',pet),'무속성');
 });
+
+test('approved composed messages localize game-object slots without touching player names',async()=>{
+ const {createComposedTextTranslator}=await import('../src/language-adapter.mjs');
+ const tr=createComposedTextTranslator({
+  'drop':'알은 {m}에서 드롭됩니다({where}).',
+  'evolve':'{pet}에서 진화: {pet}이 절친함 단계이고 {m}을(를) {n}회 처치해야 합니다.',
+  'skill':'{skill} 피해량 +{n}%',
+  'player':'{name} 님이 접속했습니다.',
+  'Prontera Field':'프론테라 필드'
+ },{Poring:'포링',Mastering:'마스터링','Fire Bolt':'화이어 볼트'});
+ assert.equal(tr('알은 Poring에서 드롭됩니다(Prontera Field).'),'알은 포링에서 드롭됩니다(프론테라 필드).');
+ assert.equal(tr('Poring에서 진화: Poring이 절친함 단계이고 Mastering을(를) 5회 처치해야 합니다.'),'포링에서 진화: 포링이 절친함 단계이고 마스터링을(를) 5회 처치해야 합니다.');
+ assert.equal(tr('Fire Bolt 피해량 +10%'),'화이어 볼트 피해량 +10%');
+ assert.equal(tr('Poring 님이 접속했습니다.'),'Poring 님이 접속했습니다.');
+ assert.equal(tr('알은 PoringXYZ에서 드롭됩니다(Unknown).'),'알은 PoringXYZ에서 드롭됩니다(Unknown).');
+ assert.equal(tr('Poring에서 진화: Mastering이 절친함 단계이고 Mastering을(를) 5회 처치해야 합니다.'),'Poring에서 진화: Mastering이 절친함 단계이고 Mastering을(를) 5회 처치해야 합니다.');
+});

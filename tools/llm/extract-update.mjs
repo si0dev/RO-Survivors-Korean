@@ -1,5 +1,5 @@
 import {writeFile} from 'node:fs/promises';
-import {sourceSnapshot,findPageBundle} from '../../src/browser.mjs';
+import {sourceSnapshot,findPageBundle,auditRuntimeDictionary} from '../../src/browser.mjs';
 import {identify,worklist} from '../../src/core.mjs';
 import {loadRecords} from '../records.mjs';
 const origin='https://ro-survivors.com';
@@ -50,6 +50,14 @@ else{
  }
  // Production and manual diagnostics share the same expanded sourceSnapshot.
  const records=await loadRecords();
+ for(const [i,snapshot] of snapshots.entries()){
+  const rows=await Promise.all(snapshot.rows.map(identify));
+  const historical=await Promise.all(snapshot.newsHistory.map(identify));
+  const audit=auditRuntimeDictionary(rows,historical,records);
+  console.log('RUNTIME_APPLICATION_AUDIT '+JSON.stringify({page:i===0?'main':'talents',...audit}));
+  if(!audit.checkedPrimary||audit.primaryGaps.length)throw Error('Approved runtime dictionary key missing or mismatched');
+ }
+
  const rows=all?[...unique.values()]:(await worklist({rows:[...unique.values()]},records.entries)).filter(r=>r.status!=='translated');
  await writeFile(output,JSON.stringify({build:main.build,rows}),{mode:0o600});
  console.log('GAME_UPDATE_BUILD='+main.build+(all?' ALL_EXTRACTED=':' NEW_OR_CHANGED=')+rows.length);
