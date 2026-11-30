@@ -85,43 +85,22 @@ jobs:
           if(snapshot.newsScanFailed) throw Error('Latest news extraction failed');
           const records=await loadRecords();
           const rows=await worklist(snapshot,records.entries);
-          // Compare direct translation calls and literal DOM labels with the actual runtime dictionary.
           const {buildScanDictionary:diagnosticDictionary}=await import('./src/browser.mjs');
-          const {approvedSourceIndex}=await import('./src/core.mjs');
           const dictionary=diagnosticDictionary(await Promise.all(snapshot.rows.map(identify)),await Promise.all(snapshot.newsHistory.map(identify)),records).dictionary;
-          const index=approvedSourceIndex(records.entries);
-          const candidates=new Map();
           const known=new Set(snapshot.rows.flatMap(r=>[r.key,r.en,...(r.aliases??[])]));
-          const addCandidate=(source,where)=>{
-            const s=source.trim().replace(/\s+/g,' ');
-            if(!s||!/\p{L}/u.test(s)||known.has(s)||Object.hasOwn(dictionary,s))return;
-            const entry=candidates.get(s)??{source:s,where:[]};
-            if(!entry.where.includes(where))entry.where.push(where);
-            candidates.set(s,entry);
-          };
+          const candidates=new Map();
           for(const {url,content} of files.filter(f=>/\/(?:main|talents|soul_linker)-[^/]+\.js$/.test(new URL(f.url).pathname))){
             const name=new URL(url).pathname;
-            console.log('MODULE_IMPORTS '+JSON.stringify({name,imports:content.slice(0,3000)}));
-            const re=/\b(d|S)\(\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')\s*[,)]/g;
-            for(const m of content.matchAll(re)){
+            for(const m of content.matchAll(/(?:^|[,{])\s*(name|label|title|desc|description|text|displayName|npcName)\s*:\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')/g)){
               let s;try{s=m[2][0]==='"'?JSON.parse(m[2]):m[2].slice(1,-1)}catch{continue}
-              addCandidate(s,name+':'+m[1]);
-            }
-            for(const m of content.matchAll(/\b(?:textContent|innerText|title|placeholder)\s*=\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')/g)){
-              let s;try{s=m[1][0]==='"'?JSON.parse(m[1]):m[1].slice(1,-1)}catch{continue}
-              addCandidate(s,name+':literal DOM');
+              if(!s.trim()||!/\p{L}/u.test(s)||known.has(s)||Object.hasOwn(dictionary,s)||/^[\w.-]+\/|^https?:|^#|^[$\w]+[-_][$\w]+$/.test(s))continue;
+              if(!candidates.has(s))candidates.set(s,{source:s,property:m[1],module:name,context:content.slice(Math.max(0,m.index-65),m.index+m[0].length+85)});
             }
           }
-          for(const [name,doc] of [['main HTML',html],['talents HTML',talents]]){
-            const clean=doc.replace(/<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi,'');
-            for(const m of clean.matchAll(/>([^<>]+)</g))addCandidate(m[1],name);
-            for(const m of clean.matchAll(/\b(?:title|aria-label|placeholder)\s*=\s*["']([^"']+)["']/g))addCandidate(m[1],name+':attribute');
-          }
-          console.log('LITERAL_COVERAGE '+JSON.stringify({candidates:candidates.size}));
-          for(const row of candidates.values()){
-            const r=await identify({kind:'inline',key:row.source,en:row.source});
-            console.log('LITERAL_CANDIDATE '+JSON.stringify({...row,approved:index.get(r.sourceHash)?.ko??null}));
-          }
+          console.log('STATIC_COUNT='+candidates.size);
+          for(const c of candidates.values())console.log('STATIC_CANDIDATE '+JSON.stringify(c));
+          const manifestAudit=JSON.parse(files.find(f=>/\/assets\/manifest\.json$/.test(new URL(f.url).pathname)).content);
+          console.log('MANIFEST_SECTIONS '+JSON.stringify(Object.entries(manifestAudit).map(([k,v])=>({key:k,count:typeof v==='object'&&v?Object.keys(v).length:null,fields:typeof v==='object'&&v?Object.keys(Object.values(v)[0]??{}).slice(0,15):[]}))));
 
           console.log('EXTRACT_COVERAGE '+JSON.stringify({tables:snapshot.tableCount,inline:snapshot.inlineCount,modules:files.filter(f=>/\.m?js$/.test(new URL(f.url).pathname)).length}));
 
