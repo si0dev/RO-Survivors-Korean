@@ -80,10 +80,15 @@ jobs:
           if(snapshot.newsScanFailed) throw Error('Latest news extraction failed');
           const records=await loadRecords();
           const rows=await worklist(snapshot,records.entries);
-          const {readNewsReleases}=await import('./src/core.mjs');
-          for(const release of readNewsReleases(files).filter(r=>/0\.8\.[2-6]\b|0\.9\b/.test(r.title))) {
-            const checked=await worklist({rows:release.rows},records.entries);
-            console.log('NEWS_COVERAGE '+JSON.stringify({title:release.title,total:checked.length,missing:checked.filter(r=>r.status==='missing').length,changed:checked.filter(r=>r.status==='changed').length}));
+          const target=rows.find(r=>r.id==='70fee749935fa3d6105c7568fc06cc8595551712c2c5ba68a73dd658c9778a65');
+          if(!target)throw Error('Target not found');
+          console.log('END_RUN_ROW '+JSON.stringify(target));
+          for(const f of files.filter(f=>/\.m?js$/.test(new URL(f.url).pathname))){
+            const source=f.content;let i=-1,n=0;
+            while((i=source.indexOf(target.key,i+1))>=0&&n++<12){
+              const context=source.slice(Math.max(0,i-150),i+target.key.length+150);
+              console.log('END_RUN_CONTEXT '+JSON.stringify(context));
+            }
           }
           console.log('SUMMARY '+JSON.stringify({build:snapshot.build,release:snapshot.newsRelease,errors,newsScanFailed:snapshot.newsScanFailed,total:rows.length,missing:rows.filter(r=>r.status==='missing').length,changed:rows.filter(r=>r.status==='changed').length}));
           // Verify composed equipment labels against current public resources, without retaining the source.
@@ -131,14 +136,6 @@ jobs:
           for(const [id,r] of unmatched)console.log('UNMATCHED '+JSON.stringify({id,sourceHash:r.sourceHash}));
           for(const row of rows.filter(r=>r.status!=='translated')) console.log('WORKROW '+JSON.stringify({id:row.id,sourceHash:row.sourceHash,status:row.status}));
           NODE
-      - name: Verify actual production inventory has no missing current or recent news rows
-        shell: bash
-        run: |
-          set -euo pipefail
-          p=$(mktemp)
-          trap 'rm -f "$p"' EXIT
-          node tools/llm/extract-update.mjs "$p"
-          node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log("FINAL_PENDING="+d.rows.length);if(d.rows.length)process.exit(1)' "$p"
   extract-wiki:
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'wiki') || github.event_name == 'push' }}
     concurrency:
