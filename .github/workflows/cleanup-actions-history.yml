@@ -562,7 +562,33 @@ jobs:
                 fi
               done
               if [ "$retained" != 1 ]; then
-                echo "Skipping branch with unverified unique commits: $branch"
+                # Explicit retirement of the completed Kaggle benchmark head.
+                # Preserve unique test code under an exact immutable archive ref.
+                if [ "$branch" = "test/kaggle-dual-t4" ] && [ "$sha" = "2a85a81ba636bb92bd4ba99ab47936001653c685" ]; then
+                  active=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?branch=$encoded&per_page=100" | jq -s '[.[].workflow_runs[] | select(.status != "completed")] | length')
+                  if [ "$active" != 0 ]; then
+                    echo "Skipping active test branch: $branch"
+                    continue
+                  fi
+                  archive="refs/tags/archive/retired-tests/2026-11-30/kaggle-dual-t4"
+                  existing=$(git ls-remote --refs origin "$archive")
+                  if [ -z "$existing" ]; then
+                    git fetch --no-tags origin "$sha"
+                    git push origin "$sha:$archive"
+                  fi
+                  test "$(git ls-remote --refs origin "$archive" | cut -f1)" = "$sha"
+                  echo "Archived completed benchmark head: $branch $sha"
+                else
+                  echo "Skipping branch with unverified unique commits: $branch"
+                  continue
+                fi
+              fi
+            fi
+            if [ "$branch" = "test/kaggle-dual-t4" ]; then
+              active=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?branch=$encoded&per_page=100" | jq -s '[.[].workflow_runs[] | select(.status != "completed")] | length')
+              [ "$active" = 0 ] || continue
+              gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" | jq -s 'add // []' > "$tmp/open.json"
+              if jq -e --arg branch "$branch" --arg repo "$GITHUB_REPOSITORY" 'any(.[]; (.head.repo.full_name == $repo and .head.ref == $branch) or (.base.repo.full_name == $repo and .base.ref == $branch))' "$tmp/open.json" >/dev/null; then
                 continue
               fi
             fi
