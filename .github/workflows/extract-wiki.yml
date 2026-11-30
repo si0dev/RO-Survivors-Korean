@@ -80,16 +80,6 @@ jobs:
           if(snapshot.newsScanFailed) throw Error('Latest news extraction failed');
           const records=await loadRecords();
           const rows=await worklist(snapshot,records.entries);
-          const target=rows.find(r=>r.id==='70fee749935fa3d6105c7568fc06cc8595551712c2c5ba68a73dd658c9778a65');
-          if(!target)throw Error('Target not found');
-          console.log('END_RUN_ROW '+JSON.stringify(target));
-          for(const f of files.filter(f=>/\.m?js$/.test(new URL(f.url).pathname))){
-            const source=f.content;let i=-1,n=0;
-            while((i=source.indexOf(target.key,i+1))>=0&&n++<12){
-              const context=source.slice(Math.max(0,i-150),i+target.key.length+150);
-              console.log('END_RUN_CONTEXT '+JSON.stringify(context));
-            }
-          }
           console.log('SUMMARY '+JSON.stringify({build:snapshot.build,release:snapshot.newsRelease,errors,newsScanFailed:snapshot.newsScanFailed,total:rows.length,missing:rows.filter(r=>r.status==='missing').length,changed:rows.filter(r=>r.status==='changed').length}));
           // Verify composed equipment labels against current public resources, without retaining the source.
           const {buildScanDictionary}=await import('./src/browser.mjs');
@@ -135,6 +125,63 @@ jobs:
           console.log('AUDIT '+JSON.stringify({build:snapshot.build,scope:'game-talents-news',complete,unmatched:unmatched.length}));
           for(const [id,r] of unmatched)console.log('UNMATCHED '+JSON.stringify({id,sourceHash:r.sourceHash}));
           for(const row of rows.filter(r=>r.status!=='translated')) console.log('WORKROW '+JSON.stringify({id:row.id,sourceHash:row.sourceHash,status:row.status}));
+          NODE
+      - name: Restore browser dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore browser
+      - name: Inspect live news rendering with published patch
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import {chromium} from 'playwright';
+          import {readFile} from 'node:fs/promises';
+          const origin='https://ro-survivors.com';
+          const browser=await chromium.launch({headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+          const page=await browser.newPage({locale:'en-US'});
+          try{
+            const url='https://raw.githubusercontent.com/si0dev/RO-Survivors-Korean/translation-data/';
+            const res=await fetch(url+'ro-ko.user.js',{cache:'no-store'});
+            if(!res.ok)throw Error('Published userscript HTTP '+res.status);
+            await page.addInitScript({content:"localStorage.setItem('ro-survivors:settings',JSON.stringify({lang:'en'}));\n"+await res.text()});
+            page.on('pageerror',e=>console.log('NEWS_ERROR '+e.message.slice(0,200)));
+            await page.goto(origin+'/',{waitUntil:'domcontentloaded',timeout:60000});
+            await page.waitForFunction(()=>!!window.__roKoLocal,null,{timeout:90000});
+            console.log('NEWS_CONTROLS '+JSON.stringify(await page.evaluate(()=>[...document.querySelectorAll('[id*=news], [id*=changelog]')].map(x=>({id:x.id,tag:x.tagName,cls:x.className,visible:!!x.getClientRects().length,text:x.textContent.trim().slice(0,120)})))));
+            const dialog=page.locator('#npc-dialog');
+            if(await dialog.isVisible()){
+              const btn=dialog.getByRole('button',{name:'I have an account',exact:true});
+              if(await btn.count())await btn.click({noWaitAfter:true});
+            }
+            const button=page.locator('#news-btn');
+            if(await button.count())await button.click({timeout:15000});
+            else await page.evaluate(()=>{const b=[...document.querySelectorAll('button')].find(x=>/^news$/i.test(x.textContent.trim()));if(b)b.click();});
+            await page.waitForFunction(()=>document.querySelector('#news-body')?.textContent.includes('0.9'),null,{timeout:20000});
+            const collect=()=>page.evaluate(()=>{
+              const root=document.querySelector('#news-body'), out=[];
+              if(!root)return out;
+              const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+              let started=false;
+              while(walker.nextNode()){
+                const n=walker.currentNode,t=n.nodeValue.trim();
+                if(n.parentElement?.closest('h2')&&/0\.9\b/.test(t))started=true;
+                else if(started&&n.parentElement?.closest('h2'))break;
+                if(started&&t)out.push({text:t,tag:n.parentElement.tagName});
+              }
+              return out;
+            });
+            const en=await collect();
+            if(!en.length)throw Error('Release text not found');
+            const option='.sp-lang-list [data-lang="ko"], .opt-seg [data-lang="ko"]';
+            await page.waitForFunction(s=>!!document.querySelector(s),option,{timeout:20000});
+            await page.evaluate(s=>document.querySelector(s).click(),option);
+            await page.waitForFunction(()=>window.__roKoLocal?.active()===true,null,{timeout:20000});
+            await page.waitForTimeout(1500);
+            const ko=await collect();
+            console.log('NEWS_RENDER_SUMMARY '+JSON.stringify({en:en.length,ko:ko.length,engine:await page.evaluate(()=>window.__roKoLocal.version)}));
+            for(let i=0;i<en.length;i++)if(!ko[i]||(!/[가-힣]/.test(ko[i].text)&&/[A-Za-z]/.test(en[i].text)))console.log('NEWS_RENDER_GAP '+JSON.stringify({index:i,en:en[i],ko:ko[i]??null}));
+            console.log('NEWS_RENDER_TEXT '+JSON.stringify(ko));
+          }finally{await browser.close()}
           NODE
   extract-wiki:
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'wiki') || github.event_name == 'push' }}
