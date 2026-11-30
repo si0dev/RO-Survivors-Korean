@@ -11,6 +11,7 @@ on:
         options:
           - dependencies
           - colab-sessions
+          - kaggle-replica
   schedule:
     - cron: '15 1 * * *'
   push:
@@ -148,3 +149,204 @@ jobs:
           print("COLAB_LIVE_QUERY_UTC="+datetime.now(timezone.utc).isoformat(),flush=True)
           print("COLAB_LIVE_ACTIVE_ASSIGNMENTS="+str(count),flush=True)
           PY
+  replicate:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.task == 'kaggle-replica' && github.ref == 'refs/heads/main' }}
+    concurrency:
+      group: kaggle-environment-replica
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      RO_KAGGLE_CACHE_REFS: '{"index":"ro-model-cache-index-7632129987aeab51","correct":"ro-model-cache-correct-7ec57c284e754dc5","verify":"ro-model-cache-verify-8b476883362d33e5","engine":"ro-model-cache-engine-3922428256e12f1f"}'
+      PYTHONPATH: ${{ github.workspace }}/tools/llm
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install pinned Kaggle client
+        run: python -m pip install --disable-pip-version-check 'kaggle==2.2.5' 'kagglesdk==0.1.38' 'six==1.17.0' 'jupyter-kernel-client==0.15.0'
+      - name: Prepare isolated replica script
+        run: |
+          umask 077
+          cat > "$RUNNER_TEMP/ro-kaggle-replica.py" <<'PY'
+          import hashlib,json,os,pathlib,re,shutil,sys,tempfile,time
+          from kaggle.api.kaggle_api_extended import KaggleApi
+          from kaggle_cache import cache_ref,manifest_bytes,ready,verify_inventory,state
+          from kagglesdk.kernels.types.kernels_api_service import ApiGetKernelRequest
+          from requests.exceptions import HTTPError
+          
+          ROOT=pathlib.Path(os.environ["RUNNER_TEMP"])/"ro-kaggle-replica"
+          SLUGS=json.loads(os.environ["RO_KAGGLE_CACHE_REFS"])
+          NOTEBOOK="ro-survivors-korean"
+          def log(s):print(s,flush=True)
+          def read(p):return json.loads(p.read_text())
+          def write(p,d):p.write_text(json.dumps(d,ensure_ascii=False))
+          def owner_of(api):
+              owner=api.get_config_value(api.CONFIG_NAME_USER)
+              assert owner and re.fullmatch(r"[A-Za-z0-9_-]+",owner),"INVALID_ACCOUNT"
+              return owner
+          def manifest(api,owner,g,folder):
+              ref=owner+"/"+SLUGS[g];ready(api,ref)
+              name="ro-cache-"+g+".json"
+              api.dataset_download_file(ref,name,path=str(folder),force=True,quiet=True,unzip=True)
+              m=read(folder/name)
+              assert m["group"]==g and cache_ref(owner,m)==ref,"MANIFEST_REF_MISMATCH"
+              verify_inventory(api,ref,m)
+              return m
+          def download_assets(api,ref,m,folder):
+              required=sum(a["size"] for a in m["assets"])+max(a["size"] for a in m["assets"])+1024**3
+              assert shutil.disk_usage(folder).free>=required,"CACHE_STAGING_DISK_INSUFFICIENT"
+              for a in m["assets"]:
+                  n=a["file"];assert pathlib.Path(n).name==n and n not in ("",".",".."),"INVALID_ASSET_NAME"
+                  log("DOWNLOAD_START "+n+" bytes="+str(a["size"]))
+                  api.dataset_download_file(ref,n,path=str(folder),force=True,quiet=True,unzip=True)
+                  p=folder/n
+                  with p.open("rb") as f:h=hashlib.file_digest(f,"sha256").hexdigest()
+                  assert p.stat().st_size==a["size"] and h==a["sha256"],"CACHE_HASH_MISMATCH"
+                  log("SHA256_OK "+n)
+          def get_notebook(api,owner):
+              with api.build_kaggle_client() as client:
+                  req=ApiGetKernelRequest();req.user_name=owner;req.kernel_slug=NOTEBOOK
+                  return client.kernels.kernels_api_client.get_kernel(req)
+          def check_notebook(d,owner):
+              meta=d.metadata
+              assert meta.ref==owner+"/"+NOTEBOOK and meta.is_private and meta.enable_gpu and not meta.enable_tpu and not meta.enable_internet,"NOTEBOOK_SETTINGS_MISMATCH"
+              assert set(meta.dataset_data_sources or [])=={owner+"/"+s for s in SLUGS.values()},"NOTEBOOK_INPUTS_MISMATCH"
+              assert not any(x for k in ("competition_data_sources","kernel_data_sources","model_data_sources") for x in (getattr(meta,k,None) or [])),"UNEXPECTED_NOTEBOOK_INPUTS"
+          def main():
+              mode=sys.argv[1]
+              assert os.environ.get("KAGGLE_API_TOKEN"),"KAGGLE_TOKEN_MISSING"
+              api=KaggleApi();api.authenticate();owner=owner_of(api)
+              ROOT.mkdir(mode=0o700,exist_ok=True)
+              if mode=="source":
+                  assert owner.casefold()=="clcocd","SOURCE_ACCOUNT_MISMATCH"
+                  check_notebook(get_notebook(api,owner),owner)
+                  folder=ROOT/"notebook";folder.mkdir(exist_ok=True)
+                  api.kernels_pull(owner+"/"+NOTEBOOK,str(folder),metadata=True)
+                  write(ROOT/"source.json",{"owner":owner})
+                  for group in SLUGS:
+                      d=ROOT/("manifest-"+group);d.mkdir(exist_ok=True)
+                      m=manifest(api,owner,group,d)
+                      write(ROOT/(group+".json"),m)
+                  assert sum(len(read(ROOT/(g+".json"))["assets"]) for g in SLUGS)==8
+                  log("SOURCE_VERIFIED datasets=4 assets=8")
+                  return
+              source=read(ROOT/"source.json")["owner"]
+              if mode=="target":
+                  assert owner.casefold()!=source.casefold(),"V2_IS_SAME_ACCOUNT"
+                  write(ROOT/"target.json",{"owner":owner})
+                  log("TARGET_AUTHENTICATED "+owner)
+                  return
+              target=read(ROOT/"target.json")["owner"]
+              if mode in ("download","upload"):
+                  g=sys.argv[2];assert g in SLUGS
+                  m=read(ROOT/(g+".json"));folder=ROOT/"stage"
+                  ref=owner+"/"+SLUGS[g]
+                  if mode=="download":
+                      assert owner==source,"SOURCE_ACCOUNT_CHANGED"
+                      folder.mkdir()
+                      download_assets(api,ref,m,folder)
+                      (folder/("ro-cache-"+g+".json")).write_bytes(manifest_bytes(m))
+                      return
+                  assert owner==target,"TARGET_ACCOUNT_CHANGED"
+                  # Never overwrite existing data. A missing status is allowed only for create.
+                  try:api.dataset_status(ref);exists=True
+                  except HTTPError as e:
+                      if e.response is None or e.response.status_code not in (403,404):raise
+                      exists=False
+                  if not exists:
+                      write(folder/"dataset-metadata.json",{"id":ref,"title":"RO model cache "+g+" "+ref[-16:],"licenses":[{"name":"other"}],"description":"Private immutable cache for RO translation; original model licenses apply."})
+                      result=api.dataset_create_new(str(folder),public=False,quiet=True,convert_to_csv=False)
+                      assert state(result.status)=="ok","TARGET_CACHE_CREATE_FAILED"
+                  ready(api,ref);verify_inventory(api,ref,m)
+                  shutil.rmtree(folder)
+                  folder.mkdir()
+                  download_assets(api,ref,m,folder)
+                  shutil.rmtree(folder)
+                  log("TARGET_DATASET_SHA256_VERIFIED "+ref)
+                  return
+              assert mode=="notebook" and owner==target,"TARGET_ACCOUNT_CHANGED"
+              folder=ROOT/"notebook";p=folder/"kernel-metadata.json";meta=read(p)
+              assert meta["id"]==source+"/"+NOTEBOOK and meta["is_private"] is True
+              meta.pop("id_no",None)
+              meta["id"]=owner+"/"+NOTEBOOK
+              meta["dataset_sources"]=[owner+"/"+s for s in SLUGS.values()]
+              # Avoid retaining source-account dataset locators embedded in prior notebook code.
+              code=folder/meta["code_file"];assert code.parent==folder and code.is_file()
+              content=code.read_text()
+              for slug in SLUGS.values():content=content.replace(source+"/"+slug,owner+"/"+slug)
+              code.write_text(content);write(p,meta)
+              try:existing=get_notebook(api,owner)
+              except HTTPError as e:
+                  if e.response is None or e.response.status_code not in (403,404):raise
+                  existing=None
+              if existing is not None and existing.metadata and existing.metadata.ref:
+                  check_notebook(existing,owner)
+                  log("TARGET_EXISTING_NOTEBOOK_CONFIGURATION_VERIFIED")
+              else:
+                  result=api.kernels_push(str(folder),acc="NvidiaTeslaT4",no_run=True)
+                  assert result and not result.error and result.versionNumber and not result.invalidDatasetSources,"NOTEBOOK_CREATE_FAILED"
+                  for i in range(12):
+                      try:check_notebook(get_notebook(api,owner),owner);break
+                      except (HTTPError,AssertionError):
+                          if i==11:raise
+                          time.sleep(5)
+              log("TARGET_NOTEBOOK_VERIFIED "+owner+"/"+NOTEBOOK)
+          if __name__=="__main__":
+              try:main()
+              except Exception as e:
+                  msg=str(e)
+                  log("REPLICA_FAILED "+(msg if re.fullmatch(r"[A-Z0-9_]+",msg) else type(e).__name__))
+                  raise SystemExit(1) from None
+          PY
+          python -m py_compile "$RUNNER_TEMP/ro-kaggle-replica.py"
+      - name: Verify source notebook and manifests
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: umask 077; python -u "$RUNNER_TEMP/ro-kaggle-replica.py" source
+      - name: Verify distinct target identity
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN_V2 }}
+        run: umask 077; python -u "$RUNNER_TEMP/ro-kaggle-replica.py" target
+      - name: Download source index cache
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: umask 077; python -u "$RUNNER_TEMP/ro-kaggle-replica.py" download index
+      - name: Copy and verify target index cache
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN_V2 }}
+        run: umask 077; python -u "$RUNNER_TEMP/ro-kaggle-replica.py" upload index
+      - name: Download source correct cache
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: umask 077; python -u "$RUNNER_TEMP/ro-kaggle-replica.py" download correct
+      - name: Copy and verify target correct cache
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN_V2 }}
+        run: umask 077; python -u "$RUNNER_TEMP/ro-kaggle-replica.py" upload correct
+      - name: Download source verify cache
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: umask 077; python -u "$RUNNER_TEMP/ro-kaggle-replica.py" download verify
+      - name: Copy and verify target verify cache
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN_V2 }}
+        run: umask 077; python -u "$RUNNER_TEMP/ro-kaggle-replica.py" upload verify
+      - name: Download source engine cache
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: umask 077; python -u "$RUNNER_TEMP/ro-kaggle-replica.py" download engine
+      - name: Copy and verify target engine cache
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN_V2 }}
+        run: umask 077; python -u "$RUNNER_TEMP/ro-kaggle-replica.py" upload engine
+      - name: Copy private notebook and verify cache links
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN_V2 }}
+        run: umask 077; python -u "$RUNNER_TEMP/ro-kaggle-replica.py" notebook
+      - name: Remove private staging data
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ro-kaggle-replica" "$RUNNER_TEMP/ro-kaggle-replica.py" "$RUNNER_TEMP/__pycache__"
