@@ -88,14 +88,14 @@ jobs:
           const {buildScanDictionary:diagnosticDictionary}=await import('./src/browser.mjs');
           const dictionary=diagnosticDictionary(await Promise.all(snapshot.rows.map(identify)),await Promise.all(snapshot.newsHistory.map(identify)),records).dictionary;
           const main=files.find(f=>/\/main-[^/]+\.js$/.test(new URL(f.url).pathname)).content;
-          const seen=new Set();
+          const uiSeen=new Set();
           for(const re of [/\b(?:Cordial|Leal|Neutral|petTab|pet-tab|pet-panel|pet-detail|pet-list|pet-bonus|pet-affinity|pet-card|pet-info|pet-name|char-pets|char-pet|petBonus|petAffinity|petId|petAccessory|petEffects|petEffect|petDesc|petName|affinity|intimacy)\b/g,/\b(?:mascota|Mascota|mascotas|Mascotas|pet|Pet|pets|Pets)\b/g]){
             let count=0;
             for(const m of main.matchAll(re)){
               if(count>=100)break;
               const context=main.slice(Math.max(0,m.index-160),m.index+230);
               if(!/innerHTML|textContent|title|\.name|\.desc|\.effect|\.bonus|\.label|Cordial|Leal|<div|<span|<button|\.map\(/.test(context))continue;
-              const k=context.slice(0,100);if(seen.has(k))continue;seen.add(k);count++;
+              const k=context.slice(0,100);if(uiSeen.has(k))continue;uiSeen.add(k);count++;
               console.log('UI_CONTEXT '+JSON.stringify({term:m[0],context}));
             }
           }
