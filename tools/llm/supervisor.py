@@ -1,5 +1,6 @@
 """Kaggle-only bounded supervisor. Model outputs are data, never commands."""
 import json
+import re
 from collections import Counter
 import pipeline
 
@@ -22,6 +23,38 @@ def checked_decision(raw, candidates):
         return obj
     raise ValueError("SUPERVISOR_SCHEMA")
 
+def integrity_decision(source, candidates, checks, seen):
+    """Choose an actionable repair when no objectively valid draft exists.
+    The supervisor still has to approve the repaired candidate.
+    """
+    if any(all(c.values()) for c in checks.values()):
+        return None
+    structural = {"numbers", "placeholders", "abbreviations", "duration_semantics", "unsupported_effect"}
+    options = []
+    for model in MODELS:
+        failed = sorted(k for k,v in checks[model].items() if not v)
+        signature = (tuple(sorted(candidates.items())), model, "integrity")
+        if signature in seen:
+            continue
+        preferred = "index" if structural.intersection(failed) else "correct"
+        options.append((len(failed), model != preferred, model, failed))
+    if not options:
+        return None
+    _, _, model, failed = min(options)
+    guidance = ["Translate again from the original source, not from the erroneous draft.",
+                "Repair objective checks: " + ", ".join(failed) + "."]
+    if "numbers" in failed:
+        guidance.append("Preserve source numbers, signs and percentages exactly: " +
+                        ", ".join(re.findall(pipeline.contract.NUMERIC, source)) + ".")
+    if "placeholders" in failed:
+        guidance.append("Preserve each source placeholder exactly: " +
+                        ", ".join(re.findall(r"\{\w+\}", source)) + ".")
+    if "abbreviations" in failed:
+        guidance.append("Preserve source abbreviations verbatim: " +
+                        ", ".join(re.findall(pipeline.contract.ABBREVIATIONS, source)) + ".")
+    return {"action":"retry","model":model,"reason":"integrity",
+            "instruction":" ".join(guidance)[:600]}
+
 def model_call(stage, payload, bases):
     source = payload["source"]
     data = json.dumps(payload, ensure_ascii=False)
@@ -36,7 +69,11 @@ def model_call(stage, payload, bases):
             "For repair: action=retry, model=index for interpretation/omissions, correct for Korean/terminology or the model responsible for integrity, verify for an invalid review, "
             "reason=meaning|omission|fluency|terminology|integrity|disagreement|response|uncertain, instruction=concrete repair guidance in at most 600 characters. "
             "For irreconcilable uncertainty: action=hold, model=none, reason from the same list, instruction empty. "
-            "Only approve a candidate that passes the supplied objective checks."
+            "Only approve a candidate that passes the supplied objective checks. "
+            "If neither draft passes, request repair from index or correct, not verify. "
+            'Valid example: {"action":"retry","model":"index","reason":"integrity","instruction":"Restore the original numeric value."} '
+            'Valid acceptance example: {"action":"accept","model":"correct","reason":"none","instruction":""}. '
+            "Use exactly these keys, no Markdown, no extra commentary."
         )
         budget = 400
     else:
@@ -106,6 +143,12 @@ def rounds(rows, call, emit=lambda **kwargs: None, max_retries=MAX_RETRIES):
             except (ValueError,TypeError,KeyError):
                 counts["verify_invalid"] += 1
                 decision = {"action":"retry","model":"verify","reason":"response","instruction":"Return a valid decision JSON matching the contract."}
+            # Invalid review output must not stall a known objective repair.
+            # Do not override a genuine semantic hold or a valid translator instruction.
+            if decision["action"] == "retry" and decision["model"] == "verify":
+                repair = integrity_decision(row["source"], candidates, checks, s["seen"])
+                if repair is not None:
+                    decision = repair
             if decision["action"] == "accept":
                 chosen = decision["model"]
                 if all(checks[chosen].values()):

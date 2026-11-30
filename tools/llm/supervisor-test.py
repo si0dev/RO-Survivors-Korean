@@ -59,6 +59,59 @@ class SupervisorTest(unittest.TestCase):
         waves=list(supervisor.rounds([row(1)],call))
         self.assertEqual(calls,["index","correct","verify","verify"])
         self.assertEqual(len(waves[-1]["new"]),1)
+    def test_invalid_review_with_numeric_errors_routes_to_translator(self):
+        calls=[]
+        def call(stage,p):
+            calls.append(stage)
+            if stage=="verify":
+                return decision("accept","index") if p["feedback"] else "invalid"
+            if p["feedback"]:
+                self.assertEqual(stage,"index")
+                self.assertEqual(p["feedback"]["reason"],"integrity")
+                self.assertIn("10%",p["feedback"]["instruction"])
+                return "10% ATK 피해를 줍니다."
+            return "20% ATK 피해를 줍니다."
+        waves=list(supervisor.rounds([row(1)],call))
+        self.assertEqual(calls,["index","correct","verify","index","verify"])
+        self.assertEqual(waves[0]["retry"],1)
+        self.assertEqual(waves[1]["new"][0]["status"],"MODEL_VERIFIED")
+
+    def test_invalid_review_with_one_valid_candidate_only_retries_review(self):
+        calls=[]
+        def call(stage,p):
+            calls.append(stage)
+            if stage=="verify":
+                return decision("accept","correct") if p["feedback"] else "invalid"
+            return "10% ATK 피해를 줍니다." if stage=="correct" else "20% ATK 피해를 줍니다."
+        waves=list(supervisor.rounds([row(1)],call))
+        self.assertEqual(calls,["index","correct","verify","verify"])
+        self.assertEqual(len(waves[-1]["new"]),1)
+
+    def test_repeat_invalid_review_tries_other_translator_but_never_approves(self):
+        calls=[]
+        def call(stage,p):
+            calls.append(stage)
+            if stage=="verify":
+                return "invalid"
+            return "20% ATK 피해를 줍니다."
+        waves=list(supervisor.rounds([row(1)],call))
+        self.assertEqual(calls[:7],["index","correct","verify","index","verify","correct","verify"])
+        self.assertLessEqual(len(waves),4)
+        self.assertFalse(any(w["new"] for w in waves))
+        self.assertEqual(waves[-1]["selected"][0]["status"],"REVIEW_REQUIRED")
+
+    def test_explicit_verify_retry_with_placeholder_errors(self):
+        def call(stage,p):
+            if stage=="verify":
+                return decision("accept","index") if p["feedback"] else decision("retry","verify","response","Review again.")
+            if p["feedback"]:
+                self.assertIn("{amount}",p["feedback"]["instruction"])
+                return "{amount} HP를 회복합니다."
+            return "HP를 회복합니다."
+        waves=list(supervisor.rounds([row(1,"Restores {amount} HP.")],call))
+        self.assertEqual(waves[0]["retry"],1)
+        self.assertEqual(len(waves[-1]["new"]),1)
+
     def test_empty_and_retry_limit(self):
         self.assertEqual(list(supervisor.rounds([],lambda *args: self.fail()))[0]["selected"],[])
         with self.assertRaises(ValueError):list(supervisor.rounds([row(1)],lambda *args:None,max_retries=4))
