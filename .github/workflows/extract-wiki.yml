@@ -87,21 +87,24 @@ jobs:
           const rows=await worklist(snapshot,records.entries);
           const {buildScanDictionary:diagnosticDictionary}=await import('./src/browser.mjs');
           const dictionary=diagnosticDictionary(await Promise.all(snapshot.rows.map(identify)),await Promise.all(snapshot.newsHistory.map(identify)),records).dictionary;
-          const known=new Set(snapshot.rows.flatMap(r=>[r.key,r.en,...(r.aliases??[])]));
-          const candidates=new Map();
-          for(const {url,content} of files.filter(f=>/\/(?:main|talents|soul_linker)-[^/]+\.js$/.test(new URL(f.url).pathname))){
-            const name=new URL(url).pathname;
-            for(const m of content.matchAll(/(?:^|[,{])\s*(name|label|title|desc|description|text|displayName|npcName)\s*:\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')/g)){
-              let s;try{s=m[2][0]==='"'?JSON.parse(m[2]):m[2].slice(1,-1)}catch{continue}
-              if(!s.trim()||!/\p{L}/u.test(s)||known.has(s)||Object.hasOwn(dictionary,s)||/^[\w.-]+\/|^https?:|^#|^[$\w]+[-_][$\w]+$/.test(s))continue;
-              if(!candidates.has(s))candidates.set(s,{source:s,property:m[1],module:name,context:content.slice(Math.max(0,m.index-65),m.index+m[0].length+85)});
+          const main=files.find(f=>/\/main-[^/]+\.js$/.test(new URL(f.url).pathname)).content;
+          const seen=new Set();
+          for(const re of [/\b(?:Cordial|Leal|Neutral|petTab|pet-tab|pet-panel|pet-detail|pet-list|pet-bonus|pet-affinity|pet-card|pet-info|pet-name|char-pets|char-pet|petBonus|petAffinity|petId|petAccessory|petEffects|petEffect|petDesc|petName|affinity|intimacy)\b/g,/\b(?:mascota|Mascota|mascotas|Mascotas|pet|Pet|pets|Pets)\b/g]){
+            let count=0;
+            for(const m of main.matchAll(re)){
+              if(count>=100)break;
+              const context=main.slice(Math.max(0,m.index-160),m.index+230);
+              if(!/innerHTML|textContent|title|\.name|\.desc|\.effect|\.bonus|\.label|Cordial|Leal|<div|<span|<button|\.map\(/.test(context))continue;
+              const k=context.slice(0,100);if(seen.has(k))continue;seen.add(k);count++;
+              console.log('UI_CONTEXT '+JSON.stringify({term:m[0],context}));
             }
           }
-          console.log('STATIC_COUNT='+candidates.size);
-          for(const c of candidates.values())console.log('STATIC_CANDIDATE '+JSON.stringify(c));
-          const manifestAudit=JSON.parse(files.find(f=>/\/assets\/manifest\.json$/.test(new URL(f.url).pathname)).content);
-          console.log('MANIFEST_SECTIONS '+JSON.stringify(Object.entries(manifestAudit).map(([k,v])=>({key:k,count:typeof v==='object'&&v?Object.keys(v).length:null,fields:typeof v==='object'&&v?Object.keys(Object.values(v)[0]??{}).slice(0,15):[]}))));
-
+          for(const r of rows.filter(r=>/pet|mascota|affinity|intimacy|cordial|leal|neutral|loyal|friendly/i.test(r.en??r.key)&&!(/petition|carpet|compet|neutraliz/i.test(r.en??r.key))))console.log('PET_ROW '+JSON.stringify({key:r.key,en:r.en,ko:r.ko,id:r.id}));
+          // Source records already translated but their dictionary aliases absent.
+          for(const r of rows.filter(r=>r.status==='translated'&&r.kind!=='news')){
+            const keys=[r.key,r.en,...(r.aliases??[])].filter(k=>typeof k==='string');
+            if(keys.every(k=>!Object.hasOwn(dictionary,k)))console.log('UNAPPLIED_RECORD '+JSON.stringify({id:r.id,key:r.key,en:r.en,ko:r.ko}));
+          }
           console.log('EXTRACT_COVERAGE '+JSON.stringify({tables:snapshot.tableCount,inline:snapshot.inlineCount,modules:files.filter(f=>/\.m?js$/.test(new URL(f.url).pathname)).length}));
 
           console.log('SUMMARY '+JSON.stringify({build:snapshot.build,release:snapshot.newsRelease,errors,newsScanFailed:snapshot.newsScanFailed,total:rows.length,missing:rows.filter(r=>r.status==='missing').length,changed:rows.filter(r=>r.status==='changed').length}));
