@@ -202,6 +202,15 @@ export function extractSnapshot(files) {
         for(const item of Object.values(section??{})) if(typeof item?.name==='string') names.add(item.name);
       }
     }
+    // Keep each distinct English inline source once. Spanish aliases are
+    // reconstructed from the current game, never saved as a raw source dump.
+    const inline=new Map();
+    for(const {content:code} of js)for(const {key,en} of extractInlineTranslations(code)){
+      if(uiByKey.get(key)===en||key===en&&names.has(key))continue;
+      const row=inline.get(en)??{kind:'inline',key:en,en,aliases:[]};
+      if(key!==en&&!row.aliases.includes(key))row.aliases.push(key);
+      inline.set(en,row);
+    }
     let latestNews=[],newsHistory=[],newsRelease=null,newsScanFailed=false;
     try {
       const releases=readNewsReleases(js);
@@ -210,7 +219,7 @@ export function extractSnapshot(files) {
       const latestKeys=new Set(latestNews.map(row=>row.key));
       newsHistory=[...new Map(releases.slice(1).flatMap(release=>release.rows).filter(row=>!latestKeys.has(row.key)).map(row=>[row.key,row])).values()];
     } catch {newsScanFailed=true;}
-    return {build:[...builds][0],rows:[...ui,...[...names].sort().map(key=>({kind:'name',key,en:key})),...latestNews],newsHistory,newsRelease,newsScanFailed,tableCount};
+    return {build:[...builds][0],rows:[...ui,...[...names].sort().map(key=>({kind:'name',key,en:key})),...latestNews,...inline.values()],newsHistory,newsRelease,newsScanFailed,tableCount,inlineCount:inline.size};
 }
 export async function sha256(value){
   const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value));
@@ -222,9 +231,26 @@ export async function identify(row) {
   const source=row.en??row.key;
   return {...row,id:await sha256(row.kind+'\0'+row.key),sourceHash:await sha256(source)};
 }
+// Only supplemental inline sources may reuse a unique exact-source
+// approval from another scope. Contextual table IDs retain strict matching.
+export function approvedSourceIndex(records){
+ const index=new Map();
+ for(const r of Object.values(records)){
+  const prev=index.get(r.sourceHash);
+  if(prev===undefined)index.set(r.sourceHash,r);
+  else if(prev!==null&&prev.ko!==r.ko)index.set(r.sourceHash,null);
+ }
+ return index;
+}
+export function resolvedRecord(row,records,index){
+ const direct=records[row.id];
+ if(direct)return direct;
+ return row.kind==='inline'?index.get(row.sourceHash)??undefined:undefined;
+}
 export async function worklist(snapshot, records={}) {
+  const index=approvedSourceIndex(records);
   return Promise.all(snapshot.rows.map(async row=>{
-    const r=await identify(row),old=records[r.id];
+    const r=await identify(row),old=resolvedRecord(r,records,index);
     const status=old?(old.sourceHash===r.sourceHash?'translated':'changed'):'missing';
     const draft=old?.ko??'';
     return {...r,status,ko:draft,approved:status==='translated'};
@@ -232,8 +258,9 @@ export async function worklist(snapshot, records={}) {
 }
 export function compare(rows, records) {
   let missing=0,changed=0;
+  const index=approvedSourceIndex(records);
   for(const row of rows){
-    const entry=records[row.id];
+    const entry=resolvedRecord(row,records,index);
     if(!entry) missing++;
     else if(entry.sourceHash!==row.sourceHash) changed++;
   }
