@@ -182,7 +182,7 @@ export function patchStatusContent(doc,state,engineVersion,inGame,installRequest
   }
   const label=stateLabel(state);
   if(!inGame&&label){
-    add(label,state.scanFailed?'var(--ro-ko-warning)':'#60A5FA');
+    add(label,state.scanFailed?'var(--ro-ko-warning)':'#1D4ED8');
     // Subtle typographic emphasis for informational text only.
     if(state.hasMissing&&!state.scanFailed)parts.at(-1).style.fontWeight='500';
   }

@@ -45,7 +45,7 @@ test('install instructions retain two lines outside game and a single line in ga
 test('partial translation notice is subtly emphasized without warning color or in-game display',()=>{
   const missing=patchStatusContent(doc,{hasMissing:true},'1.2.3',false,false,()=>{});
   assert.equal(missing[1].textContent,stateLabel({hasMissing:true}));
-  assert.equal(missing[1].style.color,'#60A5FA');
+  assert.equal(missing[1].style.color,'#1D4ED8');
   assert.equal(missing[1].style.fontWeight,'500');
   assert.equal(missing[0].style.fontWeight,undefined);
   const failed=patchStatusContent(doc,{hasMissing:true,scanFailed:true},'1.2.3',false,false,()=>{});
