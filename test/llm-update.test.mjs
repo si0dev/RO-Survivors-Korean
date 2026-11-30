@@ -23,3 +23,28 @@ test('changed source never reuses old translation or ambiguous hash',async()=>{
  assert.equal(p.pending.length,1);
  assert.equal(p.reused.length,0);
 });
+
+test('recovery authenticates the original run and reseals for the new run',async()=>{
+ const {mkdtemp,mkdir,writeFile,readFile,rm}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {spawnSync}=await import('node:child_process');
+ const dir=await mkdtemp(join(tmpdir(),'ro-transfer-test-'));
+ const planDir=join(dir,'plan'),sealed=join(dir,'sealed'),results=join(dir,'results'),restored=join(dir,'restored'),llm=join(dir,'llm');
+ const plan={build:'test',rows:[],pending:[]},verified=[{id:'1',status:'MODEL_VERIFIED',ko:'검수'}];
+ const run=(id,...args)=>spawnSync(process.execPath,['tools/llm/update-transfer.mjs',...args],{env:{...process.env,AUDIT_SEAL_SECRET:'test-secret',GITHUB_REPOSITORY:'test/repo',GITHUB_RUN_ID:id},encoding:'utf8'});
+ const ok=(id,...args)=>{const r=run(id,...args);assert.equal(r.status,0,r.stderr);};
+ try{
+  await mkdir(planDir);await mkdir(results);
+  await writeFile(join(planDir,'plan.json'),JSON.stringify(plan));
+  await writeFile(join(results,'verified.json'),JSON.stringify(verified));
+  ok('101','pack-plan',planDir,sealed);ok('101','pack-result',results,sealed);
+  assert.notEqual(run('202','unpack-plan',sealed,restored,llm).status,0);
+  assert.notEqual(run('202','unpack-result',sealed,llm).status,0);
+  ok('101','unpack-plan',sealed,restored,llm);ok('101','unpack-result',sealed,llm);
+  ok('202','pack-plan',restored,sealed);ok('202','pack-result',llm,sealed);
+  ok('202','unpack-plan',sealed,restored,llm);ok('202','unpack-result',sealed,llm);
+  assert.deepEqual(JSON.parse(await readFile(join(restored,'plan.json'),'utf8')),plan);
+  assert.deepEqual(JSON.parse(await readFile(join(llm,'verified.json'),'utf8')),verified);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});

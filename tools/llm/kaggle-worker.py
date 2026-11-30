@@ -136,7 +136,9 @@ def verify_production(report,expected,rows,run_id):
     assert report["verified"]==sum(r["status"]=="MODEL_VERIFIED" for r in selected)
     # The same production policy as Colab: unresolved rows are not imported.
     output=pathlib.Path(os.environ["RO_KAGGLE_LLM_DIR"])/"verified.json"
-    output.write_text(json.dumps(selected,ensure_ascii=False),encoding="utf-8");output.chmod(0o600)
+    # Only a completely validated batch may become visible to the CI artifact step.
+    tmp=output.with_suffix(".tmp")
+    tmp.write_text(json.dumps(selected,ensure_ascii=False),encoding="utf-8");tmp.chmod(0o600);tmp.replace(output)
     log("KAGGLE_PRODUCTION_RESULT",{k:report[k] for k in ("input_count","verified","elapsed_seconds","stage_metrics","status_counts","stage_overlap_seconds")})
 def execute(response,code,expected,rows,run_id):
     from jupyter_kernel_client import KernelClient
@@ -207,7 +209,9 @@ def main():
                     assert op.name,"OPERATION_NAME_MISSING"
                     time.sleep(10);op=get(client,op.name)
             finally:
-                cleanup(api,client,marker,run_id)
+                # Allocation retries require confirmed cleanup. Successful translation is
+                # sealed by CI first, then its exact session is reconciled independently.
+                if not allocated:cleanup(api,client,marker,run_id)
             if allocated:
                 outcome("allocated");return
             if attempt<3:time.sleep(15)

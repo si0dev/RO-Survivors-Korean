@@ -12,11 +12,11 @@ on:
 jobs:
   worker:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 100
     permissions:
       contents: read
     outputs:
-      availability: ${{ steps.translate.outputs.availability }}
+      availability: ${{ steps.finalize.outputs.availability }}
     env:
       RO_KAGGLE_CACHE_REFS: '{"index":"ro-model-cache-index-7632129987aeab51","correct":"ro-model-cache-correct-7ec57c284e754dc5","verify":"ro-model-cache-verify-8b476883362d33e5","engine":"ro-model-cache-engine-3922428256e12f1f"}'
     steps:
@@ -45,28 +45,72 @@ jobs:
         run: node tools/llm/update-transfer.mjs unpack-plan "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/ro-update" "$RO_KAGGLE_LLM_DIR"
       - name: Translate using three resident GPU models
         id: translate
+        continue-on-error: true
+        timeout-minutes: 75
         env:
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE }}
         run: |
           umask 077
           python -u tools/llm/kaggle-worker.py
-      - name: Always reconcile exact session and verify account idle
-        if: always() && steps.translate.outcome != 'skipped'
-        env:
-          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE }}
-        run: python -u tools/llm/kaggle-worker.py --cleanup
-      - name: Seal verified results
-        if: steps.translate.outputs.availability == 'allocated'
+      - name: Detect atomically verified results
+        id: probe
+        if: ${{ !cancelled() && steps.translate.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          if [[ -s "$RO_KAGGLE_LLM_DIR/verified.json" ]]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Seal verified results before session reconciliation
+        id: seal
+        if: ${{ !cancelled() && steps.probe.outputs.present == 'true' }}
         env:
           AUDIT_SEAL_SECRET: ${{ secrets.DRIVE }}
         run: node tools/llm/update-transfer.mjs pack-result "$RO_KAGGLE_LLM_DIR" "$RUNNER_TEMP/translation-result"
       - uses: actions/upload-artifact@v6
-        if: steps.translate.outputs.availability == 'allocated'
+        id: upload
+        if: ${{ !cancelled() && steps.seal.outcome == 'success' }}
         with:
           name: ro-translation-result
           path: ${{ runner.temp }}/translation-result/
           retention-days: 1
           if-no-files-found: error
           overwrite: true
+      - name: Always reconcile exact session and verify account idle
+        id: cleanup
+        if: always() && steps.translate.outcome != 'skipped' && steps.translate.outcome != ''
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if timeout --kill-after=10s 120s python -u tools/llm/kaggle-worker.py --cleanup; then
+              exit 0
+            fi
+            echo "Kaggle cleanup attempt $attempt failed"
+            if [[ "$attempt" != 3 ]]; then sleep 10; fi
+          done
+          exit 1
+      - name: Select verified result or safe fallback
+        id: finalize
+        if: ${{ !cancelled() && steps.cleanup.outcome == 'success' && steps.probe.outcome == 'success' }}
+        env:
+          PRESENT: ${{ steps.probe.outputs.present }}
+          UPLOAD: ${{ steps.upload.outcome }}
+          TRANSLATE: ${{ steps.translate.outcome }}
+          AVAILABILITY: ${{ steps.translate.outputs.availability }}
+        run: |
+          set -euo pipefail
+          if [[ "$PRESENT" == true ]]; then
+            test "$UPLOAD" = success
+            echo "availability=allocated" >> "$GITHUB_OUTPUT"
+          elif [[ "$TRANSLATE" == failure || "$AVAILABILITY" == retry ]]; then
+            echo "No verified result; Kaggle account idle confirmed. Allow Colab fallback."
+            echo "availability=retry" >> "$GITHUB_OUTPUT"
+          else
+            echo "Unexpected Kaggle outcome without verified results."
+            exit 1
+          fi
       - if: always()
         run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RO_KAGGLE_LLM_DIR"
