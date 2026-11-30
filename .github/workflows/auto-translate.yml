@@ -23,7 +23,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ (inputs.recover_run || startsWith(github.event.head_commit.message, 'Recover translation run ')) && 'ro-update-recovery' || startsWith(github.event.head_commit.message, 'Refactor Colab jobs:') && format('ro-update-contract-{0}', github.run_id) || 'ro-colab-drive-cache-benchmark' }}
+  group: ${{ (inputs.recover_run || startsWith(github.event.head_commit.message, 'Recover translation run ')) && 'ro-update-recovery-serialized' || startsWith(github.event.head_commit.message, 'Refactor Colab jobs:') && format('ro-update-contract-{0}', github.run_id) || 'ro-colab-drive-cache-benchmark' }}
   cancel-in-progress: false
 jobs:
   contract:
