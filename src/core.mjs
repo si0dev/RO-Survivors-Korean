@@ -137,6 +137,8 @@ export function extractSnapshot(files) {
   for (const {content:code} of js) {
     const matches=code.matchAll(new RegExp('\\bes\\s*:\\s*null\\s*,\\s*en\\s*:\\s*('+ident+')\\s*,\\s*"zh-TW"\\s*:\\s*('+ident+')\\s*,\\s*"pt-BR"\\s*:\\s*('+ident+')\\s*,\\s*ja\\s*:\\s*('+ident+')','g'));
     for(const m of matches){
+    if(m.slice(1).every(id=>id==='null'))continue; // Empty language selector, not a data table.
+    if(m.slice(1).includes('null'))throw Error('Partial language-table definition: '+m[0]);
     tableCount++;
     const maps=m.slice(1).map(id=>findMap(code,id));
     const keys=new Set(maps.flatMap(x=>Object.keys(x.map)));
