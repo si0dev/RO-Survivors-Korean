@@ -11,16 +11,17 @@ on:
         options:
           - game
           - wiki
-  schedule:
-    - cron: '0 2 * * *'
+  # The daily production inventory in auto-translate.yml owns game/wiki extraction.
   push:
     branches: [main]
     paths:
-      # Only direct wiki data/extractor changes trigger an immediate scan.
+      # Separate live verification is reserved for extraction/runtime code changes.
       - 'tools/extract-wiki.mjs'
-      - 'translations/wiki-fixed.json'
-      - 'translations/wiki-variable.json'
-      - 'translations/common.json'
+      - 'src/core.mjs'
+      - 'src/language-adapter.mjs'
+      - 'tools/records.mjs'
+      - 'tools/build.mjs'
+      - 'tools/wiki-verification-key.mjs'
   pull_request:
     branches: [main]
     paths:
@@ -126,7 +127,7 @@ jobs:
           for(const row of rows.filter(r=>r.status!=='translated')) console.log('WORKROW '+JSON.stringify({id:row.id,sourceHash:row.sourceHash,status:row.status}));
           NODE
   extract-wiki:
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'wiki') || (github.event_name == 'schedule' && github.event.schedule == '0 2 * * *') || github.event_name == 'push' }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'wiki') || github.event_name == 'push' }}
     concurrency:
       group: ${{ format('wiki-{0}', github.ref) }}
       cancel-in-progress: true

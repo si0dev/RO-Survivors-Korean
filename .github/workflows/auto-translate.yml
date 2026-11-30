@@ -6,22 +6,13 @@ on:
         description: 'Recover sealed results from a previous automatic translation run (optional)'
         required: false
         type: string
-  # Validate the real integration when the production workflow itself changes.
+  # Workflow edits run contract tests; live inventory is scheduled or explicit.
   push:
     branches: [main]
     paths:
       - '.github/workflows/auto-translate.yml'
   schedule:
     - cron: '30 2 * * *'
-  # Scheduled translation already scans both sources; only off-schedule wiki scans need a follow-up.
-  workflow_run:
-    workflows: ['Game and wiki extraction']
-    types: [completed]
-    branches: [main]
-  # Resume after an automated candidate PR merges, including game-only updates.
-  pull_request_target:
-    branches: [main]
-    types: [closed]
   pull_request:
     branches: [main]
     paths:
@@ -32,14 +23,10 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ startsWith(github.event.head_commit.message, 'Refactor Colab jobs:') && format('ro-update-contract-{0}', github.run_id) || 'ro-colab-drive-cache-benchmark' }}
+  group: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Recover verified translation:') && !startsWith(github.event.head_commit.message, 'Run automatic translation:') && !startsWith(github.event.head_commit.message, 'Verify private transfer:'))) && format('ro-update-contract-{0}', github.run_id) || 'ro-colab-drive-cache-benchmark' }}
   cancel-in-progress: false
 jobs:
   contract:
-    if: >-
-      (github.event_name != 'workflow_run' && github.event_name != 'pull_request_target') ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main' && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') && (github.event.workflow_run.event == 'push' || (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.display_title == 'Extraction / wiki'))) ||
-      (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'automation/translation-update')
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -97,7 +84,7 @@ jobs:
           echo PRIVATE_TRANSFER_ROUNDTRIP_PASS
   inventory:
     needs: contract
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !(github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Run full live audit:') || startsWith(github.event.head_commit.message, 'Refactor Colab jobs:')))
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Recover verified translation:') || startsWith(github.event.head_commit.message, 'Run automatic translation:'))))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -124,13 +111,11 @@ jobs:
         id: gate
         env:
           GH_TOKEN: ${{ secrets.TRANSLATION_UPDATE_TOKEN || github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          MERGED_PR: ${{ github.event.pull_request.number || '' }}
         run: |
           set -euo pipefail
           count=$(gh pr list --state open --head automation/translation-update --json number --jq length)
           if [[ "$count" != 0 ]]; then
-            echo '::notice::Translation deferred: an automated update PR is open. Recheck after merge or at the next scheduled run.'
+            echo '::notice::Translation deferred: an automated update PR is open. Recheck at the next scheduled run or explicit manual dispatch.'
             echo 'run=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -161,15 +146,6 @@ jobs:
                 echo 'run=false' >> "$GITHUB_OUTPUT"
                 exit 0
               fi
-            fi
-          fi
-          if [[ "$EVENT_NAME" == pull_request_target ]]; then
-            # A wiki-related merge also triggers Extraction / wiki; its completion owns the follow-up.
-            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$MERGED_PR/files" --jq '.[].filename')
-            if grep -Fxq -e tools/extract-wiki.mjs -e translations/wiki-fixed.json -e translations/wiki-variable.json -e translations/common.json <<< "$files"; then
-              echo '::notice::Translation recheck delegated to the wiki verification completion to avoid a duplicate scan.'
-              echo 'run=false' >> "$GITHUB_OUTPUT"
-              exit 0
             fi
           fi
           echo 'run=true' >> "$GITHUB_OUTPUT"
@@ -384,11 +360,11 @@ jobs:
           git fetch --no-tags origin refs/heads/main
           latest=$(git rev-parse FETCH_HEAD)
           # Permit only presentation changes classified by the existing runtime key.
-          if ! git diff --quiet "$GITHUB_SHA" "$latest" -- . ':(exclude).github/workflows/extract-wiki.yml' ':(exclude).github/workflows/kaggle-replica.yml' ':(exclude).github/workflows/cleanup-actions-history.yml'; then
+          if ! git diff --quiet "$GITHUB_SHA" "$latest" -- . ':(exclude).github/workflows/extract-wiki.yml' ':(exclude).github/workflows/kaggle-replica.yml' ':(exclude).github/workflows/cleanup-actions-history.yml' ':(exclude)src/browser.mjs' ':(exclude)src/session.mjs' ':(exclude)package.json' ':(exclude)test/update-notice.test.mjs'; then
             echo '::error::Main changed during translation; verified results retained privately for recovery. Refusing to publish against stale inputs.'
             git diff --name-only "$GITHUB_SHA" "$latest"
             exit 1
-          fi ':(exclude)src/browser.mjs' ':(exclude)src/session.mjs' ':(exclude)package.json' ':(exclude)test/update-notice.test.mjs'
+          fi
           node --input-type=module -e '
             import {execFileSync} from "node:child_process";
             import {wikiRuntimeKey} from "./tools/wiki-verification-key.mjs";
