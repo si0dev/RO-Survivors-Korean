@@ -16,7 +16,8 @@ on:
   push:
     branches: [main]
     paths:
-      # Only direct wiki data/extractor changes trigger an immediate scan.
+      # Direct wiki data, extractor or its workflow changes trigger an immediate scan.
+      - '.github/workflows/extract-wiki.yml'
       - 'tools/extract-wiki.mjs'
       - 'translations/wiki-fixed.json'
       - 'translations/wiki-variable.json'

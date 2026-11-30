@@ -1,6 +1,11 @@
 name: Automatic translation update
 on:
   workflow_dispatch:
+    inputs:
+      recover_run:
+        description: 'Recover sealed results from a previous automatic translation run (optional)'
+        required: false
+        type: string
   # Validate the real integration when the production workflow itself changes.
   push:
     branches: [main]
@@ -18,7 +23,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ startsWith(github.event.head_commit.message, 'Refactor Colab jobs:') && format('ro-update-contract-{0}', github.run_id) || 'ro-colab-drive-cache-benchmark' }}
+  group: ${{ (inputs.recover_run || startsWith(github.event.head_commit.message, 'Recover translation run ')) && 'ro-update-recovery' || startsWith(github.event.head_commit.message, 'Refactor Colab jobs:') && format('ro-update-contract-{0}', github.run_id) || 'ro-colab-drive-cache-benchmark' }}
   cancel-in-progress: false
 jobs:
   contract:
@@ -49,13 +54,15 @@ jobs:
     needs: contract
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !(github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Run full live audit:') || startsWith(github.event.head_commit.message, 'Refactor Colab jobs:')))
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: ${{ (inputs.recover_run || startsWith(github.event.head_commit.message, 'Recover translation run ')) && 110 || 25 }}
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
-      ready: ${{ steps.plan.outcome == 'success' }}
-      pending: ${{ steps.plan.outputs.pending }}
+      ready: ${{ steps.plan.outcome == 'success' || steps.recover.outcome == 'success' }}
+      pending: ${{ steps.recover.outputs.pending || steps.plan.outputs.pending }}
+      recovered: ${{ steps.recover.outcome == 'success' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -74,14 +81,72 @@ jobs:
         run: |
           count=$(gh pr list --state open --head automation/translation-update --json number --jq length)
           echo "run=$([[ $count == 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Select normal or recovery mode
+        id: mode
+        env:
+          REQUESTED_RUN: ${{ inputs.recover_run || '' }}
+          HEAD_MESSAGE: ${{ github.event.head_commit.message || '' }}
+        run: |
+          set -euo pipefail
+          run="$REQUESTED_RUN"
+          if [[ -z "$run" && "$HEAD_MESSAGE" == 'Recover translation run '* ]]; then
+            run="${HEAD_MESSAGE#Recover translation run }"
+          fi
+          if [[ -n "$run" ]]; then
+            [[ "$run" =~ ^[0-9]+$ && "$run" != "$GITHUB_RUN_ID" ]]
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Recover sealed results without another GPU session
+        id: recover
+        if: steps.gate.outputs.run == 'true' && steps.mode.outputs.run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+          SOURCE_RUN: ${{ steps.mode.outputs.run }}
+        run: |
+          set -euo pipefail
+          umask 077
+          source=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
+          jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name == $repo and .head_branch == "main" and .path == ".github/workflows/auto-translate.yml" and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")' <<< "$source" >/dev/null
+          source_sha=$(jq -er .head_sha <<< "$source")
+          [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags origin "$source_sha"
+          # Only unrelated workflow configuration and this recovery implementation may differ.
+          git diff --quiet "$source_sha" "$GITHUB_SHA" -- . ':(exclude).github/workflows/auto-translate.yml' ':(exclude).github/workflows/extract-wiki.yml' ':(exclude).github/workflows/kaggle-replica.yml' ':(exclude).github/workflows/cleanup-actions-history.yml'
+          download_sealed() {
+            local name=$1 dest=$2
+            for ((attempt=0; attempt<400; attempt++)); do
+              rm -rf "$dest"
+              if gh run download "$SOURCE_RUN" --name "$name" --dir "$dest" 2>/dev/null; then
+                echo "Recovered encrypted $name from run $SOURCE_RUN"
+                return 0
+              fi
+              status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq .status)
+              if [[ "$status" == completed ]]; then
+                echo "Source run completed; $name is not available."
+                return 1
+              fi
+              sleep 15
+            done
+            echo "Timed out recovering $name"
+            return 1
+          }
+          download_sealed ro-translation-input "$RUNNER_TEMP/translation-input"
+          node tools/llm/update-transfer.mjs unpack-plan "$RUNNER_TEMP/translation-input" "$UPDATE_DIR" "$LLM_DIR"
+          pending=$(node -p 'require(process.env.LLM_DIR+"/pending.json").length')
+          if [[ "$pending" != 0 ]]; then
+            download_sealed ro-translation-result "$RUNNER_TEMP/translation-result"
+            node tools/llm/update-transfer.mjs unpack-result "$RUNNER_TEMP/translation-result" "$LLM_DIR"
+          fi
+          echo "pending=$pending" >> "$GITHUB_OUTPUT"
       - name: Restore browser dependencies from release
-        if: steps.gate.outputs.run == 'true'
+        if: steps.gate.outputs.run == 'true' && steps.mode.outputs.run == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci-dependencies.sh restore browser
       - name: Extract current game and wiki changes
         id: plan
-        if: steps.gate.outputs.run == 'true'
+        if: steps.gate.outputs.run == 'true' && steps.mode.outputs.run == ''
         run: |
           umask 077
           mkdir -p "$UPDATE_DIR" "$LLM_DIR"
@@ -96,18 +161,26 @@ jobs:
           AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: node tools/llm/update-transfer.mjs pack-plan "$UPDATE_DIR" "$RUNNER_TEMP/translation-input"
       - uses: actions/upload-artifact@v6
-        if: steps.plan.outcome == 'success'
+        if: steps.plan.outcome == 'success' || steps.recover.outcome == 'success'
         with:
           name: ro-translation-input
           path: ${{ runner.temp }}/translation-input/
           retention-days: 1
           if-no-files-found: error
           overwrite: true
+      - uses: actions/upload-artifact@v6
+        if: steps.recover.outcome == 'success' && steps.recover.outputs.pending != '0'
+        with:
+          name: ro-translation-result
+          path: ${{ runner.temp }}/translation-result/
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
       - if: always()
-        run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
+        run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
   kaggle_primary:
     needs: inventory
-    if: needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0'
+    if: needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.inventory.outputs.recovered != 'true'
     uses: ./.github/workflows/kaggle-translation-worker.yml
     secrets:
       KAGGLE: ${{ secrets.KAGGLE_API_TOKEN }}
@@ -152,7 +225,7 @@ jobs:
       pull-requests: write
     env:
       HAS_PENDING: ${{ needs.inventory.outputs.pending != '0' }}
-      HAS_SELECTED: ${{ (needs.kaggle_primary.result == 'success' && needs.kaggle_primary.outputs.availability == 'allocated') || (needs.adc_primary.result == 'success' && needs.adc_primary.outputs.availability == 'allocated') || (needs.adc_v2.result == 'success' && needs.adc_v2.outputs.availability == 'allocated') || (needs.adc_v3.result == 'success' && needs.adc_v3.outputs.availability == 'allocated') }}
+      HAS_SELECTED: ${{ needs.inventory.outputs.recovered == 'true' || (needs.kaggle_primary.result == 'success' && needs.kaggle_primary.outputs.availability == 'allocated') || (needs.adc_primary.result == 'success' && needs.adc_primary.outputs.availability == 'allocated') || (needs.adc_v2.result == 'success' && needs.adc_v2.outputs.availability == 'allocated') || (needs.adc_v3.result == 'success' && needs.adc_v3.outputs.availability == 'allocated') }}
     steps:
       - name: Require complete verified results when models were needed
         run: |
@@ -215,10 +288,13 @@ jobs:
           GH_TOKEN: ${{ secrets.TRANSLATION_UPDATE_TOKEN || github.token }}
         run: |
           set -euo pipefail
-          test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          git fetch --no-tags origin refs/heads/main
+          latest=$(git rev-parse FETCH_HEAD)
+          # Do not discard verified candidates for unrelated workflow-only changes.
+          git diff --quiet "$GITHUB_SHA" "$latest" -- . ':(exclude).github/workflows/extract-wiki.yml' ':(exclude).github/workflows/kaggle-replica.yml' ':(exclude).github/workflows/cleanup-actions-history.yml'
           branch=automation/translation-update
           test "$(gh pr list --state open --head "$branch" --json number --jq length)" = 0
-          git switch -c "$branch"
+          git switch -c "$branch" "$latest"
           git add translations/
           git diff --cached --quiet && exit 0
           git config user.name "github-actions[bot]"
@@ -233,7 +309,8 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
   discard:
     needs: [inventory, kaggle_primary, adc_primary, adc_v2, adc_v3, finish]
-    if: always() && needs.inventory.result == 'success'
+    # On failure the encrypted artifacts expire naturally after one day, enabling recovery.
+    if: always() && needs.inventory.result == 'success' && needs.finish.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       actions: write
