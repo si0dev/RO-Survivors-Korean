@@ -102,7 +102,7 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
-      pull-requests: read
+      pull-requests: write
       actions: read
     outputs:
       ready: ${{ steps.plan.outcome == 'success' || steps.recover.outcome == 'success' }}
@@ -123,7 +123,7 @@ jobs:
       - name: Check for existing automated update PR
         id: gate
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.TRANSLATION_UPDATE_TOKEN || github.token }}
           EVENT_NAME: ${{ github.event_name }}
           MERGED_PR: ${{ github.event.pull_request.number || '' }}
         run: |
@@ -133,6 +133,35 @@ jobs:
             echo '::notice::Translation deferred: an automated update PR is open. Recheck after merge or at the next scheduled run.'
             echo 'run=false' >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          # Recover a verified candidate branch if PR creation failed in a previous run.
+          # Never overwrite unpublished work or start another GPU session for it.
+          branch=automation/translation-update
+          remote=$(git ls-remote --heads origin "refs/heads/$branch")
+          if [[ -n "$remote" ]]; then
+            git fetch --no-tags origin "refs/heads/$branch"
+            candidate=$(git rev-parse FETCH_HEAD)
+            git fetch --no-tags origin refs/heads/main
+            latest=$(git rev-parse FETCH_HEAD)
+            # Fetch history before checking ancestry; checkout is shallow by default.
+            if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
+              git fetch --unshallow --no-tags origin
+            fi
+            if ! git merge-base --is-ancestor "$candidate" "$latest"; then
+              # A squash merge does not preserve ancestry; distinguish an already closed PR.
+              closed=$(gh pr list --state closed --head "$branch" --json headRefOid --jq '[.[] | .headRefOid] | join(" ")')
+              if [[ " $closed " == *" $candidate "* ]]; then
+                echo '::notice::Previous candidate has a closed PR; proceeding with current inventory.'
+              else
+                echo '::notice::Recovering an existing unpublished candidate branch without GPU allocation.'
+                if ! gh pr create --base main --head "$branch" --title "Korean translation update (recovered)" --body "Previously verified translation candidates. Review and validate before merge."; then
+                  echo '::error::Unable to open candidate PR. Existing verified branch preserved. Check Actions pull-request permission or TRANSLATION_UPDATE_TOKEN.'
+                  exit 1
+                fi
+                echo 'run=false' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
           fi
           if [[ "$EVENT_NAME" == pull_request_target ]]; then
             # A wiki-related merge also triggers Extraction / wiki; its completion owns the follow-up.
@@ -355,7 +384,11 @@ jobs:
           git fetch --no-tags origin refs/heads/main
           latest=$(git rev-parse FETCH_HEAD)
           # Permit only presentation changes classified by the existing runtime key.
-          git diff --quiet "$GITHUB_SHA" "$latest" -- . ':(exclude).github/workflows/extract-wiki.yml' ':(exclude).github/workflows/kaggle-replica.yml' ':(exclude).github/workflows/cleanup-actions-history.yml' ':(exclude)src/browser.mjs' ':(exclude)src/session.mjs' ':(exclude)package.json' ':(exclude)test/update-notice.test.mjs'
+          if ! git diff --quiet "$GITHUB_SHA" "$latest" -- . ':(exclude).github/workflows/extract-wiki.yml' ':(exclude).github/workflows/kaggle-replica.yml' ':(exclude).github/workflows/cleanup-actions-history.yml'; then
+            echo '::error::Main changed during translation; verified results retained privately for recovery. Refusing to publish against stale inputs.'
+            git diff --name-only "$GITHUB_SHA" "$latest"
+            exit 1
+          fi ':(exclude)src/browser.mjs' ':(exclude)src/session.mjs' ':(exclude)package.json' ':(exclude)test/update-notice.test.mjs'
           node --input-type=module -e '
             import {execFileSync} from "node:child_process";
             import {wikiRuntimeKey} from "./tools/wiki-verification-key.mjs";
@@ -376,7 +409,10 @@ jobs:
           test "$(git ls-remote origin "refs/heads/$branch" | cut -f1)" = "$(git rev-parse HEAD)"
           echo "committed=true" >> "$GITHUB_OUTPUT"
           summary=$(node -p 'const s=require(process.env.UPDATE_DIR+"/summary.json"); "Build "+s.build+"; memory "+s.memory+"; model candidates "+s.model+"; unresolved "+s.unresolved.length')
-          gh pr create --base main --head "$branch" --title "Korean translation update" --body "$summary. Model candidates require review before merge. Rejected rows are not imported."
+          if ! gh pr create --base main --head "$branch" --title "Korean translation update" --body "$summary. Model candidates require review before merge. Rejected rows are not imported."; then
+            echo '::error::Verified branch was saved, but PR creation failed. Check Actions pull-request permission or TRANSLATION_UPDATE_TOKEN. The next run will recover the branch without another GPU session.'
+            exit 1
+          fi
       - if: always()
         run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
   discard:
