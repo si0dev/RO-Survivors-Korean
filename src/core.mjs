@@ -137,7 +137,15 @@ export function extractSnapshot(files) {
   for (const {content:code} of js) {
     const matches=code.matchAll(new RegExp('\\bes\\s*:\\s*null\\s*,\\s*en\\s*:\\s*('+ident+')\\s*,\\s*"zh-TW"\\s*:\\s*('+ident+')\\s*,\\s*"pt-BR"\\s*:\\s*('+ident+')\\s*,\\s*ja\\s*:\\s*('+ident+')','g'));
     for(const m of matches){
-    if(m.slice(1).every(id=>id==='null'))continue; // Empty language selector, not a data table.
+    // Some modules define a language selector with null/empty placeholders.
+    // Never confuse these with the populated multilingual dictionary.
+    if(m[1]==='null'){
+      for(const id of new Set(m.slice(2).filter(id=>id!=='null'))){
+        const declarations=[...code.matchAll(new RegExp('(?:\\b(?:const|let|var)\\s+|,)\\s*'+escapeRegExp(id)+'\\s*=\\s*\\{','g'))];
+        if(!declarations.length||declarations.some(d=>Object.keys(readMap(code,d.index+d[0].lastIndexOf('{')).map).length!==0))throw Error('Nonempty language table without English map: '+id);
+      }
+      continue;
+    }
     if(m.slice(1).includes('null'))throw Error('Partial language-table definition: '+m[0]);
     tableCount++;
     const maps=m.slice(1).map(id=>findMap(code,id));
