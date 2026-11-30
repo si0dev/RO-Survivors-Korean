@@ -178,6 +178,11 @@ def execute(response,code,expected,rows,run_id):
         started=time.monotonic()
         run(code,120)
         approved={}
+        smoke=os.environ.get("RO_KAGGLE_SMOKE")=="1"
+        first_approved=set()
+        delivered=[]
+        repair_calls=set()
+        injected=set()
         log("KAGGLE_TRANSLATION_TARGETS",len(rows))
         for wave in range(4):
             output=run("import json\nprint('RO_WAVE='+json.dumps(next(RO_ROUNDS),ensure_ascii=False))",3600)
@@ -189,12 +194,23 @@ def execute(response,code,expected,rows,run_id):
                 if not line.startswith("{"):continue
                 try:item=json.loads(line)
                 except ValueError:continue
+                if smoke and item.get("smoke_injected") in ("22","23","24","25") and item.get("model") in ("index","correct","verify") and type(item.get("call")) is int:
+                    injected.add((item["smoke_injected"],item["model"]))
+                    log("KAGGLE_SMOKE_INJECTED",{key:item[key] for key in ("smoke_injected","model","call")})
+                if smoke and item.get("smoke_repair") in ("22","23","25") and item.get("model") in ("index","correct") and type(item.get("call")) is int:
+                    repair_calls.add((item["smoke_repair"],item["model"]))
+                    log("KAGGLE_SMOKE_REPAIR",{key:item[key] for key in ("smoke_repair","model","call")})
                 if (item.get("id") in {r["id"] for r in rows} and item.get("round")==wave
                         and item.get("reason") in supervisor.REASONS and item.get("target") in ("index","correct","verify","none")
                         and item.get("action") in ("retry","hold")):
                     log("KAGGLE_ITEM_FAILURE",{key:item[key] for key in ("id","round","reason","target","action")})
             old=approved
             approved=verify_wave(report,expected,rows,run_id,wave,old)
+            if smoke:
+                if wave==0:
+                    first_approved=set(approved)
+                    assert not first_approved.intersection({"22","23","24","25"}),"SMOKE_FAULT_APPROVED"
+                assert "25" not in approved,"SMOKE_PERMANENT_FAULT_APPROVED"
             # Log only known enumeration values and numeric counts, not model text.
             metrics={key:int(value) for key,value in report["model_calls"].items() if key in {"index","correct","verify","index_errors","correct_errors","verify_errors","verify_invalid"}}
             reasons={key:int(value) for key,value in report["reasons"].items() if key in supervisor.REASONS}
@@ -202,6 +218,7 @@ def execute(response,code,expected,rows,run_id):
             write_result(report["selected"])
             if len(approved)>len(old):
                 publish_wave(wave)
+                delivered.append(wave)
                 log("KAGGLE_SMOKE_DELIVERY" if os.environ.get("RO_KAGGLE_SMOKE")=="1" else "KAGGLE_DEPLOYMENT_PATH_HANDOFF",{"round":wave,"new":len(approved)-len(old),"total":len(approved)})
             if report["retry"]==0:
                 # Exhaust the generator so its model and temporary directory contexts close.
@@ -210,6 +227,12 @@ def execute(response,code,expected,rows,run_id):
                 log("KAGGLE_FINAL_UNRESOLVED",len(rows)-len(approved))
                 log("KAGGLE_GPU_WORK_SECONDS",round(time.monotonic()-started,3))
                 if not approved:raise RuntimeError("ALL_TRANSLATIONS_FAILED")
+                if smoke:
+                    log("KAGGLE_SMOKE_COVERAGE",{"first":len(first_approved),"final":len(approved),"delivery_rounds":delivered,"translator_repairs":len(repair_calls),"injected":len(injected),"repaired_ids":sorted(set(approved)&{"22","23","24"}),"permanent_held":"25" not in approved})
+                    assert first_approved and len(delivered)>=2 and delivered[0]==0,"SMOKE_MULTI_WAVE_NOT_EXERCISED"
+                    assert {"22","23","24"}<=set(approved),"SMOKE_REPAIR_NOT_RESOLVED"
+                    assert {"22","23"}<={i for i,_ in repair_calls},"SMOKE_TRANSLATOR_REPAIR_NOT_EXERCISED"
+                    assert len(injected)==7,"SMOKE_INJECTION_INCOMPLETE"
                 return
         raise RuntimeError("RETRY_LIMIT_EXCEEDED")
     finally:
@@ -241,10 +264,13 @@ def main():
         profiles=json.loads((ROOT/"colab-profiles.json").read_text())
         assert [p["profile"]["filename"] for p in profiles]==[next(a["name"] for m in expected for a in m["assets"] if a["key"]==key) for key in ("index","correct","verify")]
         assert all(p["profile"]["engine"]=="b12343" for p in profiles),"CACHE_ENGINE_CHANGED"
-        modules={name:(ROOT/name).read_text() for name in ("pipeline.py","colab-translate.py","colab-review.py","supervisor.py")}
+        smoke=os.environ.get("RO_KAGGLE_SMOKE")=="1"
+        names=("pipeline.py","colab-translate.py","colab-review.py","supervisor.py")
+        if smoke:names+=("supervisor_smoke.py",)
+        modules={name:(ROOT/name).read_text() for name in names}
         bootstrap="import pathlib,sys,tempfile\np=pathlib.Path(tempfile.mkdtemp(prefix='ro-production-code-'))\n"
         bootstrap+="for name,source in "+repr(modules)+".items():\n    (p/name).write_text(source)\nsys.path.insert(0,str(p))\n"
-        code=bootstrap+"EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\nEXPECTED_ROWS="+repr(rows)+"\n"+(ROOT/"kaggle-model.py").read_text()+"\n"+(ROOT/"kaggle-translate-remote.py").read_text()
+        code=bootstrap+"EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\nEXPECTED_ROWS="+repr(rows)+"\nEXPECTED_SMOKE="+repr(smoke)+"\n"+(ROOT/"kaggle-model.py").read_text()+"\n"+(ROOT/"kaggle-translate-remote.py").read_text()
         compile(code,"production-kaggle","exec")
         for attempt in (1,2,3):
             assert clear(api),"ACCOUNT_NOT_IDLE"

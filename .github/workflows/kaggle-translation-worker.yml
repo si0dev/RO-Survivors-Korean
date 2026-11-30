@@ -66,13 +66,7 @@ jobs:
         run: |
           umask 077
           mkdir -p "$RO_KAGGLE_LLM_DIR"
-          python - <<'PY'
-          import os,json,pathlib
-          p=pathlib.Path(os.environ['RO_KAGGLE_LLM_DIR'])
-          rows=[{'id':'1','source':'Deals 10% ATK damage.','context':'synthetic test','terms':{}},{'id':'2','source':'Discovery +5% {value}','context':'synthetic test','terms':{'Discovery':'아이템 희귀도'}}]
-          (p/'pending.json').write_text(json.dumps(rows,ensure_ascii=False))
-          (p/'kaggle-hints.json').write_text(json.dumps({r['id']:{'terms':r['terms'],'examples':[]} for r in rows},ensure_ascii=False))
-          PY
+          python tools/llm/supervisor_smoke.py "$RO_KAGGLE_LLM_DIR"
       - name: Translate using three resident GPU models
         id: translate
         continue-on-error: true

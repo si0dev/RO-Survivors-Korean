@@ -93,7 +93,11 @@ def run_translation_benchmark():
                 emit(phase="all_three_ready",seconds=result["all_three_ready_seconds"],gpu=result["all_three_snapshot"])
                 import supervisor
                 bases={k:m.base for k,m in zip(keys,(index,correct,verifier))}
-                for wave in supervisor.rounds(rows,lambda stage,payload:supervisor.model_call(stage,payload,bases),emit):
+                call=lambda stage,payload:supervisor.model_call(stage,payload,bases)
+                if EXPECTED_SMOKE:
+                    from supervisor_smoke import FaultProbe
+                    call=FaultProbe(call,emit)
+                for wave in supervisor.rounds(rows,call,emit):
                     yield {"kind":"supervised_wave","run_id":EXPECTED_RUN,"input_count":len(rows),
                            "models":result["models"],"copies":result["copies"],"gpus":gpu,**wave}
             emit(final_gpu_snapshot=gpu_stats())
