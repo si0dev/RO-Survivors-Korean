@@ -1,11 +1,17 @@
 name: Kaggle primary translation worker
 on:
   workflow_call:
+    inputs:
+      smoke:
+        type: boolean
+        default: false
     secrets:
       KAGGLE:
         required: true
       DRIVE:
         required: true
+      PUBLISH_TOKEN:
+        required: false
     outputs:
       availability:
         value: ${{ jobs.worker.outputs.availability }}
@@ -14,7 +20,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     permissions:
-      contents: read
+      contents: write
+      pull-requests: write
     outputs:
       availability: ${{ steps.finalize.outputs.availability }}
     env:
@@ -34,6 +41,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci-dependencies.sh restore rclone
       - name: Download private sealed plan
+        if: ${{ !inputs.smoke }}
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.DRIVE }}
         run: bash tools/llm/drive-transfer.sh get input "$RUNNER_TEMP/translation-input"
@@ -43,16 +51,37 @@ jobs:
           echo "RO_KAGGLE_SESSION_MARKER=$RUNNER_TEMP/ro-kaggle-production-session.json" >> "$GITHUB_ENV"
       - name: Install isolated tested Kaggle client dependencies
         run: python -m pip install --disable-pip-version-check 'kaggle==2.2.5' 'kagglesdk==0.1.38' 'six==1.17.0' 'jupyter-kernel-client==0.15.0'
+      - name: Restore browser dependencies for wave validation
+        if: ${{ !inputs.smoke }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore browser
       - name: Restore sealed production plan
+        if: ${{ !inputs.smoke }}
         env:
           AUDIT_SEAL_SECRET: ${{ secrets.DRIVE }}
         run: node tools/llm/update-transfer.mjs unpack-plan "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/ro-update" "$RO_KAGGLE_LLM_DIR"
+      - name: Create synthetic smoke plan (never published)
+        if: inputs.smoke
+        run: |
+          umask 077
+          mkdir -p "$RO_KAGGLE_LLM_DIR"
+          python - <<'PY'
+          import os,json,pathlib
+          p=pathlib.Path(os.environ['RO_KAGGLE_LLM_DIR'])
+          rows=[{'id':'1','source':'Deals 10% ATK damage.','context':'synthetic test','terms':{}},{'id':'2','source':'Discovery +5% {value}','context':'synthetic test','terms':{'Discovery':'아이템 희귀도'}}]
+          (p/'pending.json').write_text(json.dumps(rows,ensure_ascii=False))
+          (p/'kaggle-hints.json').write_text(json.dumps({r['id']:{'terms':r['terms'],'examples':[]} for r in rows},ensure_ascii=False))
+          PY
       - name: Translate using three resident GPU models
         id: translate
         continue-on-error: true
         timeout-minutes: 75
         env:
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE }}
+          GH_TOKEN: ${{ secrets.PUBLISH_TOKEN || github.token }}
+          RCLONE_CONFIG_SECRET: ${{ secrets.DRIVE }}
+          RO_KAGGLE_SMOKE: ${{ inputs.smoke && '1' || '0' }}
         run: |
           umask 077
           python -u tools/llm/kaggle-worker.py
@@ -61,14 +90,14 @@ jobs:
         if: ${{ !cancelled() && steps.translate.outcome != 'skipped' }}
         run: |
           set -euo pipefail
-          if [[ -s "$RO_KAGGLE_LLM_DIR/verified.json" ]]; then
+          if [[ -s "$RO_KAGGLE_LLM_DIR/verified.json" ]] && node -e 'const a=require(process.env.RO_KAGGLE_LLM_DIR+"/verified.json");process.exit(a.some(r=>r.status==="MODEL_VERIFIED")?0:1)'; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Seal verified results before session reconciliation
         id: seal
-        if: ${{ !cancelled() && steps.probe.outputs.present == 'true' }}
+        if: ${{ !inputs.smoke && !cancelled() && steps.probe.outputs.present == 'true' }}
         env:
           AUDIT_SEAL_SECRET: ${{ secrets.DRIVE }}
         run: node tools/llm/update-transfer.mjs pack-result "$RO_KAGGLE_LLM_DIR" "$RUNNER_TEMP/translation-result"
@@ -101,12 +130,13 @@ jobs:
           UPLOAD: ${{ steps.upload.outcome }}
           TRANSLATE: ${{ steps.translate.outcome }}
           AVAILABILITY: ${{ steps.translate.outputs.availability }}
+          SMOKE: ${{ inputs.smoke }}
         run: |
           set -euo pipefail
-          if [[ "$PRESENT" == true ]]; then
-            test "$UPLOAD" = success
+          if [[ "$TRANSLATE" == success && "$PRESENT" == true && "$AVAILABILITY" == allocated ]]; then
+            [[ "$SMOKE" == true || "$UPLOAD" == success ]]
             echo "availability=allocated" >> "$GITHUB_OUTPUT"
-          elif [[ "$TRANSLATE" == failure || "$AVAILABILITY" == retry ]]; then
+          elif [[ "$TRANSLATE" == success && "$PRESENT" == false && "$AVAILABILITY" == retry && "$SMOKE" != true ]]; then
             echo "No verified result; Kaggle account idle confirmed. Allow Colab fallback."
             echo "availability=retry" >> "$GITHUB_OUTPUT"
           else
@@ -114,4 +144,4 @@ jobs:
             exit 1
           fi
       - if: always()
-        run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RO_KAGGLE_LLM_DIR"
+        run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RO_KAGGLE_LLM_DIR" "$RUNNER_TEMP/kaggle-validation.log" "$RUNNER_TEMP/kaggle-published-commit" "$RUNNER_TEMP/kaggle-smoke-handoff.json"

@@ -19,6 +19,7 @@ else if(mode==='unpack-plan'){
  if(!Array.isArray(p.pending)||!Array.isArray(p.rows)||!p.build)throw Error('INVALID_TRANSFER_PLAN');
  await mkdir(dest,{recursive:true,mode:0o700});await mkdir(llm,{recursive:true,mode:0o700});
  await write(join(dest,'plan.json'),p);await write(join(llm,'pending.json'),p.pending);
+ if(p.kaggleHints)await write(join(llm,'kaggle-hints.json'),p.kaggleHints);
 }else if(mode==='unpack-result'){
  const rows=await unpack('update-result');
  if(!Array.isArray(rows))throw Error('INVALID_TRANSFER_RESULTS');

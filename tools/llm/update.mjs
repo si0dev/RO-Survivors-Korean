@@ -4,11 +4,13 @@ import {pathToFileURL} from 'node:url';
 import {identify,samePlaceholders,placeholders} from '../../src/core.mjs';
 import {loadCatalog,mergeRecords,saveParts} from '../records.mjs';
 import {buildMemory} from './memory.mjs';
+import {approvedSearch} from './approved-search.mjs';
 const read=async p=>JSON.parse(await readFile(p,'utf8'));
 const write=async(p,v)=>writeFile(p,JSON.stringify(v,null,2)+'\n',{mode:0o600});
 export async function plan(game,wiki,entries,decisions={}){
  if(!game.build||game.build!==wiki.build)throw Error('SOURCE_BUILD_MISMATCH');
  const memory=buildMemory(entries,decisions),seen=new Map(),rows=[],pending=[],reused=[],deferred=[];
+ const approved=approvedSearch([...game.rows,...wiki.rows],entries),kaggleHints={};
  for(const row of [...game.rows,...wiki.rows]){
   const r=await identify(row);
   if(row.id!==r.id||row.sourceHash!==r.sourceHash)throw Error('SOURCE_ID_MISMATCH');
@@ -31,10 +33,12 @@ export async function plan(game,wiki,entries,decisions={}){
    deferred.push({id,status:'REVIEW_REQUIRED'});
   }else{
    const context=r.kind==='wiki'?'wiki visible text':r.kind==='news'?'game patch notes':r.kind==='name'?'game item, monster or skill name':'game/talent language table';
-   pending.push({id,source,context,terms:memory.terms(source)});
+   const terms=memory.terms(source);
+   pending.push({id,source,context,terms});
+   kaggleHints[id]={terms:approved.terms(source,terms),examples:approved.search(source,r.kind)};
   }
  }
- return {build:game.build,rows,pending,reused,deferred};
+ return {build:game.build,rows,pending,reused,deferred,kaggleHints};
 }
 export async function assemble(plan,verified){
  const expected=new Set(plan.pending.map(r=>r.id));

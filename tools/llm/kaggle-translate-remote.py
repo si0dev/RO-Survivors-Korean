@@ -38,7 +38,6 @@ def run_translation_benchmark():
     free=shutil.disk_usage(base).free
     emit(local_disk_free_bytes=free,required_bytes=required,filesystems=subprocess.run(["df","-T","/kaggle/input",str(base)],capture_output=True,text=True,check=True).stdout.strip())
     assert free>required,"DISK_SPACE_INSUFFICIENT"
-    rounds=[]
     with tempfile.TemporaryDirectory(prefix="ro-load-benchmark-",dir=base) as td:
         root=pathlib.Path(td);engine=root/"engine";engine.mkdir();sources={}
         for m in EXPECTED_CACHE:
@@ -59,20 +58,8 @@ def run_translation_benchmark():
         shared_prepare_seconds=round(time.monotonic()-start,3)
 
         sources_cache=sources
-        import pipeline
-        pipeline.translate_one=pipeline.contract.translate_one
-        pipeline.TranslationFailure=pipeline.contract.TranslationFailure
-        pipeline.review_one=pipeline.load("colab-review").review_one
         rows=EXPECTED_ROWS
         result={"kind":"production_translation","run_id":EXPECTED_RUN,"input_count":len(rows),"gpus":gpu,"rows":[],"models":[]}
-        import threading
-        lock=threading.Lock()
-        spans=[]
-        def timed(stage,row,fn,model):
-            t=time.monotonic();value=fn(row,model.base);end=time.monotonic()
-            with lock:spans.append({"stage":stage,"id":row["id"],"start":t-start,"end":end-start})
-            emit(stage=stage,id=row["id"],status=value.get("status","VERDICT"),gpu=model.gpu)
-            return value
         with tempfile.TemporaryDirectory(prefix="triple-resident-",dir=root) as wd:
             work=pathlib.Path(wd);keys=("index","correct","verify")
             paths={k:work/sources_cache[k][0]["file"] for k in keys}
@@ -104,56 +91,11 @@ def run_translation_benchmark():
                 result["all_three_ready_seconds"]=round(time.monotonic()-t0,3)
                 result["all_three_snapshot"]=gpu_stats()
                 emit(phase="all_three_ready",seconds=result["all_three_ready_seconds"],gpu=result["all_three_snapshot"])
-                inference_start=time.monotonic()
-                def translate(row):
-                    v=timed("index",row,pipeline.index_task,index)
-                    return {**row,"draft":v["value"],"index_status":v["status"]}
-                def correct_after(f):
-                    row=f.result()
-                    if row["index_status"]=="COMPLETED" and row["draft"]:
-                        v=timed("correct",row,pipeline.correct_task,correct)
-                        return {**row,"corrected":v["value"],"correction_status":v["status"]}
-                    return {**row,"corrected":"","correction_status":"SKIPPED"}
-                def verify_after(f):
-                    row=f.result()
-                    if row["index_status"]!="COMPLETED" or not row["draft"]:
-                        verdict={"original":"SKIPPED","corrected":"SKIPPED"}
-                    else:
-                        verdict=timed("verify",{**row,"candidate":row["corrected"]},pipeline.verify_task,verifier)
-                    return {**row,"verdict":verdict,"checks":{"original":pipeline.quality_checks(row["source"],row["draft"],row["terms"]),"corrected":pipeline.quality_checks(row["source"],row["corrected"],row["terms"])},"selection":pipeline.choose(row,verdict)}
-                # Each stage uses one worker, as in the baseline. Future
-                # dependencies preserve per-row ordering while allowing overlap.
-                with ThreadPoolExecutor(max_workers=1) as translator,ThreadPoolExecutor(max_workers=1) as corrector,ThreadPoolExecutor(max_workers=1) as reviewer:
-                    ts=[translator.submit(translate,row) for row in rows]
-                    cs=[corrector.submit(correct_after,f) for f in ts]
-                    vs=[reviewer.submit(verify_after,f) for f in cs]
-                    for i,f in enumerate(vs,1):
-                        result["rows"].append(f.result())
-                        if i%20==0 or i==len(rows):emit(translation_progress=i,total=len(rows))
-                result["inference_wall_seconds"]=round(time.monotonic()-inference_start,3)
-                result["after_inference_snapshot"]=gpu_stats()
-            result["final_gpu_snapshot"]=gpu_stats()
-        result["shared_prepare_seconds"]=shared_prepare_seconds
-    result["elapsed_seconds"]=round(time.monotonic()-start,3)
-    # Detailed timings are aggregated; do not transfer per-request timing logs.
-    result["verified"]=sum(r["selection"]["status"]=="MODEL_VERIFIED" for r in result["rows"])
-    result["stage_metrics"]={}
-    for stage in ("index","correct","verify"):
-        ss=[s for s in spans if s["stage"]==stage]
-        result["stage_metrics"][stage]={"calls":len(ss),"inference_seconds":round(sum(s["end"]-s["start"] for s in ss),3),"wall_seconds":round(max(s["end"] for s in ss)-min(s["start"] for s in ss),3) if ss else 0}
-    events=sorted({v for s in spans for v in (s["start"],s["end"])})
-    counts={1:0,2:0,3:0}
-    for left,right in zip(events,events[1:]):
-        n=len({s["stage"] for s in spans if s["start"]<=left and s["end"]>=right})
-        if n:counts[n]+=right-left
-    result["stage_overlap_seconds"]={str(k):round(v,3) for k,v in counts.items()}
-    result["status_counts"]={stage:{status:sum(r[key]==status for r in result["rows"]) for status in ("COMPLETED","ERROR","SKIPPED")} for stage,key in (("index","index_status"),("correct","correction_status"))}
-    result["status_counts"]["verify"]={status:sum(status in r["verdict"].values() for r in result["rows"]) for status in ("ACCEPT","REJECT","SKIPPED","ERROR","UNSURE")}
-    result["status_counts"]["verify"]["other"]=sum(any(v not in ("ACCEPT","REJECT","SKIPPED") for v in r["verdict"].values()) for r in result["rows"])
-    pathlib.Path("/tmp/ro-kaggle-production-report.json").write_text(json.dumps(result,ensure_ascii=False))
-    emit(test_complete=True,rows=len(result["rows"]),verified=result["verified"],seconds=result["elapsed_seconds"])
-try:run_translation_benchmark()
-except Exception as e:
-    code=str(e) if re.fullmatch(r"[A-Z0-9_]+",str(e)) else type(e).__name__
-    emit(test_failed=code)
-    raise RuntimeError(code) from None
+                import supervisor
+                bases={k:m.base for k,m in zip(keys,(index,correct,verifier))}
+                for wave in supervisor.rounds(rows,lambda stage,payload:supervisor.model_call(stage,payload,bases),emit):
+                    yield {"kind":"supervised_wave","run_id":EXPECTED_RUN,"input_count":len(rows),
+                           "models":result["models"],"copies":result["copies"],"gpus":gpu,**wave}
+            emit(final_gpu_snapshot=gpu_stats())
+    emit(gpu_elapsed_seconds=round(time.monotonic()-start,3),test_complete=True)
+RO_ROUNDS=run_translation_benchmark()

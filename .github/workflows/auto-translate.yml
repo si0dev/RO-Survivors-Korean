@@ -2,15 +2,21 @@ name: Automatic translation update
 on:
   workflow_dispatch:
     inputs:
+      supervisor_smoke:
+        description: 'Run synthetic Kaggle supervisor smoke without publishing'
+        required: false
+        type: boolean
+        default: false
       recover_run:
         description: 'Recover sealed results from a previous automatic translation run (optional)'
         required: false
         type: string
   # Workflow edits run contract tests; live inventory is scheduled or explicit.
   push:
-    branches: [main]
+    branches: [main, 'feature/qwen-supervisor']
     paths:
       - '.github/workflows/auto-translate.yml'
+      - 'tools/llm/supervisor.py'
   schedule:
     - cron: '30 2 * * *'
   pull_request:
@@ -23,7 +29,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Recover verified translation:') && !startsWith(github.event.head_commit.message, 'Run automatic translation:') && !startsWith(github.event.head_commit.message, 'Verify private transfer:'))) && format('ro-update-contract-{0}', github.run_id) || 'ro-colab-drive-cache-benchmark' }}
+  group: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Test Qwen supervisor:') && !startsWith(github.event.head_commit.message, 'Recover verified translation:') && !startsWith(github.event.head_commit.message, 'Run automatic translation:') && !startsWith(github.event.head_commit.message, 'Verify private transfer:'))) && format('ro-update-contract-{0}', github.run_id) || 'ro-colab-drive-cache-benchmark' }}
   cancel-in-progress: false
 jobs:
   contract:
@@ -45,11 +51,12 @@ jobs:
         run: bash tools/ci-dependencies.sh restore python
       - run: |
           python tools/llm/pipeline-test.py -v
+          python tools/llm/supervisor-test.py -v
           python -m compileall -q tools/llm
-          bash -n tools/llm/workflow.sh tools/llm/drive-transfer.sh
+          bash -n tools/llm/workflow.sh tools/llm/drive-transfer.sh tools/llm/kaggle-publish.sh
           bash test/colab-adc-failover.sh
           bash test/isolated-adc-worker.sh
-          node --test test/llm-update.test.mjs
+          node --test test/llm-update.test.mjs test/approved-search.test.mjs
       - name: Restore rclone for private transfer smoke test
         if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.run_attempt == 1 && startsWith(github.event.head_commit.message, 'Verify private transfer:')
         env:
@@ -82,9 +89,21 @@ jobs:
             diff -qr "$tmp/$kind" "$tmp/read-$kind"
           done
           echo PRIVATE_TRANSFER_ROUNDTRIP_PASS
+  kaggle_supervisor_smoke:
+    needs: contract
+    if: (github.event_name == 'workflow_dispatch' && inputs.supervisor_smoke == true && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/qwen-supervisor' && startsWith(github.event.head_commit.message, 'Test Qwen supervisor:'))
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/kaggle-translation-worker.yml
+    with:
+      smoke: true
+    secrets:
+      KAGGLE: ${{ secrets.KAGGLE_API_TOKEN }}
+      DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
   inventory:
     needs: contract
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Recover verified translation:') || startsWith(github.event.head_commit.message, 'Run automatic translation:'))))
+    if: inputs.supervisor_smoke != true && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Recover verified translation:') || startsWith(github.event.head_commit.message, 'Run automatic translation:'))))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -217,8 +236,8 @@ jobs:
         run: |
           umask 077
           mkdir -p "$UPDATE_DIR" "$LLM_DIR"
-          node tools/llm/extract-update.mjs "$UPDATE_DIR/game.json"
-          node tools/extract-wiki.mjs --output "$UPDATE_DIR/wiki.json"
+          node tools/llm/extract-update.mjs "$UPDATE_DIR/game.json" --approved-context
+          node tools/extract-wiki.mjs --output "$UPDATE_DIR/wiki.json" --all
           node tools/llm/update.mjs plan "$UPDATE_DIR" "$LLM_DIR"
           pending=$(node -p 'require(process.env.LLM_DIR+"/pending.json").length')
           echo "pending=$pending" >> "$GITHUB_OUTPUT"
@@ -243,10 +262,14 @@ jobs:
   kaggle_primary:
     needs: inventory
     if: needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.inventory.outputs.recovered != 'true'
+    permissions:
+      contents: write
+      pull-requests: write
     uses: ./.github/workflows/kaggle-translation-worker.yml
     secrets:
       KAGGLE: ${{ secrets.KAGGLE_API_TOKEN }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
+      PUBLISH_TOKEN: ${{ secrets.TRANSLATION_UPDATE_TOKEN || github.token }}
   adc_primary:
     needs: [inventory, kaggle_primary]
     if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.kaggle_primary.result == 'success' && needs.kaggle_primary.outputs.availability == 'retry'
@@ -279,7 +302,7 @@ jobs:
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
   finish:
     needs: [inventory, kaggle_primary, adc_primary, adc_v2, adc_v3]
-    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true'
+    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && !(needs.kaggle_primary.result == 'success' && needs.kaggle_primary.outputs.availability == 'allocated')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -412,13 +435,14 @@ jobs:
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
           GH_TOKEN: ${{ github.token }}
           COMMITTED: ${{ needs.finish.outputs.committed }}
+          KAGGLE_PUBLISHED: ${{ needs.kaggle_primary.result == 'success' && needs.kaggle_primary.outputs.availability == 'allocated' }}
           FINISH: ${{ needs.finish.result }}
           RECOVERED: ${{ needs.inventory.outputs.recovered }}
           SOURCE_RUN: ${{ needs.inventory.outputs.recover_run }}
         run: |
           set -euo pipefail
           # A verified branch is the durable result, even if PR creation failed.
-          if [[ "$COMMITTED" == true || "$FINISH" == success ]]; then
+          if [[ "$COMMITTED" == true || "$FINISH" == success || "$KAGGLE_PUBLISHED" == true ]]; then
             bash tools/llm/drive-transfer.sh delete
             if [[ "$RECOVERED" == true && -n "$SOURCE_RUN" ]]; then
               bash tools/llm/drive-transfer.sh delete "" "" "$SOURCE_RUN"
