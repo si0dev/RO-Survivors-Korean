@@ -32,7 +32,7 @@ jobs:
   probe:
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'game') || github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -80,6 +80,17 @@ jobs:
           if(snapshot.newsScanFailed) throw Error('Latest news extraction failed');
           const records=await loadRecords();
           const rows=await worklist(snapshot,records.entries);
+          for(const {url,content} of files.filter(f=>/\.m?js$/.test(new URL(f.url).pathname))){
+            const seen=new Set();
+            for(const m of content.matchAll(/\b(?:npc|npcs|NPC|NPCS|respec|resetStats|statReset|resetStat|resetSkill|resetTalent|statResetter|Stat Reset|Reset Stats|Resetter|Reset NPC|Reset stats|Reset skills|Skill Reset|reset stats|reset skills|reset talents|Reseter|Reseteador|Reiniciar estadísticas|Reiniciar atributos|Resetear atributos)\b/gi)){
+              const context=content.slice(Math.max(0,m.index-200),m.index+240);
+              if(!/reset|respec|reinici|resetear|reseteador/i.test(context)||seen.has(context))continue;
+              seen.add(context);
+              if(seen.size<=100)console.log('NPC_CONTEXT '+JSON.stringify({file:new URL(url).pathname,context}));
+            }
+          }
+          for(const r of rows.filter(r=>/reset|respec|chronicler|postman|jeweler|npc/i.test(r.en??r.key)&&((r.en??r.key).length<150)))console.log('NPC_ROW '+JSON.stringify({kind:r.kind,key:r.key,en:r.en,ko:r.ko,id:r.id}));
+
           console.log('SUMMARY '+JSON.stringify({build:snapshot.build,release:snapshot.newsRelease,errors,newsScanFailed:snapshot.newsScanFailed,total:rows.length,missing:rows.filter(r=>r.status==='missing').length,changed:rows.filter(r=>r.status==='changed').length}));
           // Verify composed equipment labels against current public resources, without retaining the source.
           const {buildScanDictionary}=await import('./src/browser.mjs');
@@ -125,91 +136,6 @@ jobs:
           console.log('AUDIT '+JSON.stringify({build:snapshot.build,scope:'game-talents-news',complete,unmatched:unmatched.length}));
           for(const [id,r] of unmatched)console.log('UNMATCHED '+JSON.stringify({id,sourceHash:r.sourceHash}));
           for(const row of rows.filter(r=>r.status!=='translated')) console.log('WORKROW '+JSON.stringify({id:row.id,sourceHash:row.sourceHash,status:row.status}));
-          NODE
-      - name: Restore browser dependencies
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash tools/ci-dependencies.sh restore browser
-      - name: Inspect public game screens for untranslated visible text
-        shell: bash
-        run: |
-          node --input-type=module <<'NODE'
-          import {chromium} from 'playwright';
-          import {untranslatedLatin} from './tools/translation-quality.mjs';
-          const origin='https://ro-survivors.com';
-          const url='https://raw.githubusercontent.com/si0dev/RO-Survivors-Korean/translation-data/';
-          const res=await fetch(url+'ro-ko.user.js',{cache:'no-store'});
-          if(!res.ok)throw Error('Published userscript unavailable');
-          const script=await res.text();
-          const browser=await chromium.launch({headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
-          const found=new Map();
-          async function collect(page,view){
-            await page.waitForTimeout(400);
-            const rows=await page.evaluate(()=>{
-              const out=[];
-              const skip='script,style,noscript,template,[contenteditable],#chat,#chat-log,.chat-log,.chat-message,.player-name,.character-name,.username,.friend-name,.guild-name';
-              const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
-              while(walker.nextNode()){
-                const n=walker.currentNode,p=n.parentElement,t=n.nodeValue.trim();
-                if(!t||!p||p.closest(skip)||!p.getClientRects().length||getComputedStyle(p).visibility==='hidden')continue;
-                out.push({text:t,tag:p.tagName,id:p.id,cls:String(p.className??''),parent:p.parentElement?.id??''});
-              }
-              for(const p of document.querySelectorAll('[title],[placeholder],[aria-label]')){
-                if(p.closest(skip)||!p.getClientRects().length||getComputedStyle(p).visibility==='hidden')continue;
-                for(const key of ['title','placeholder','aria-label']){
-                  const t=p.getAttribute(key)?.trim();
-                  if(t)out.push({text:t,tag:p.tagName,id:p.id,cls:String(p.className??''),attr:key,parent:p.parentElement?.id??''});
-                }
-              }
-              return out;
-            });
-            const gaps=rows.filter(r=>untranslatedLatin(r.text).length);
-            console.log('SCREEN_SUMMARY '+JSON.stringify({view,total:rows.length,suspects:gaps.length}));
-            for(const r of gaps){const k=r.text+'|'+r.id+'|'+r.cls;if(!found.has(k)){found.set(k,r);console.log('SCREEN_GAP '+JSON.stringify({view,...r}));}}
-          }
-          async function open(path){
-            const page=await browser.newPage({locale:'en-US'});
-            await page.addInitScript({content:"localStorage.setItem('ro-survivors:settings',JSON.stringify({lang:'en'}));\n"+script});
-            page.on('pageerror',e=>console.log('SCREEN_ERROR '+e.message.slice(0,200)));
-            await page.goto(origin+path,{waitUntil:'domcontentloaded',timeout:60000});
-            await page.waitForFunction(()=>!!window.__roKoLocal,null,{timeout:90000});
-            const selector=path.includes('talents')?'[data-l="ko"]':'.sp-lang-list [data-lang="ko"], .opt-seg [data-lang="ko"]';
-            await page.waitForFunction(s=>!!document.querySelector(s),selector,{timeout:20000});
-            await page.evaluate(s=>document.querySelector(s).click(),selector);
-            await page.waitForFunction(()=>window.__roKoLocal?.active()===true,null,{timeout:20000});
-            return page;
-          }
-          async function buttons(page,view){
-            console.log('SCREEN_BUTTONS '+JSON.stringify({view,buttons:await page.evaluate(()=>[...document.querySelectorAll('button,[role=button],a[href]')].filter(b=>b.getClientRects().length).map(b=>({id:b.id,text:b.textContent.trim().slice(0,100),cls:String(b.className??''),href:b.getAttribute('href')})).slice(0,100))}));
-          }
-          try{
-            const page=await open('/');
-            await collect(page,'startup');
-            const dialog=page.locator('#npc-dialog');
-            if(await dialog.isVisible()){
-              const b=dialog.getByRole('button',{name:/^(I have an account|계정이 있습니다|계정이 있어요|계정 보유)$/i});
-              if(await b.count())await b.first().click({noWaitAfter:true});
-            }
-            await collect(page,'login');
-            await buttons(page,'login');
-            for(const id of ['news-btn','options-btn','settings-btn','opt-btn','help-btn','credits-btn','register-btn']){
-              const b=page.locator('#'+id);
-              if(await b.count()&&await b.isVisible()){
-                try{await b.click({timeout:3000,noWaitAfter:true});await collect(page,id);await buttons(page,id);await page.keyboard.press('Escape');}catch(e){console.log('SCREEN_SKIP '+id+' '+e.message.slice(0,150));}
-              }
-            }
-            await page.close();
-            const t=await open('/talents.html');
-            await collect(t,'talents');
-            await buttons(t,'talents');
-            const tabs=await t.evaluate(()=>[...document.querySelectorAll('button[data-job],button[data-class],button[data-sjob],button[data-tree],button[data-j]')].map(e=>({attr:[...e.attributes].find(a=>/^data-(job|class|sjob|tree|j)$/.test(a.name))?.name,val:[...e.attributes].find(a=>/^data-(job|class|sjob|tree|j)$/.test(a.name))?.value})));
-            for(const tab of tabs.slice(0,60)){
-              const b=t.locator('button['+tab.attr+'='+JSON.stringify(tab.val)+']');
-              if(await b.count()===1&&await b.isVisible()){await b.click({timeout:3000});await collect(t,'talents:'+tab.val);}
-            }
-            await t.close();
-            console.log('SCREEN_FINAL '+JSON.stringify({suspects:found.size}));
-          }finally{await browser.close()}
           NODE
   extract-wiki:
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'wiki') || github.event_name == 'push' }}
