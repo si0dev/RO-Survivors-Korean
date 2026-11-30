@@ -85,6 +85,44 @@ jobs:
           if(snapshot.newsScanFailed) throw Error('Latest news extraction failed');
           const records=await loadRecords();
           const rows=await worklist(snapshot,records.entries);
+          // Compare direct translation calls and literal DOM labels with the actual runtime dictionary.
+          const {buildScanDictionary}=await import('./src/browser.mjs');
+          const {approvedSourceIndex}=await import('./src/core.mjs');
+          const dictionary=buildScanDictionary(await Promise.all(snapshot.rows.map(identify)),await Promise.all(snapshot.newsHistory.map(identify)),records).dictionary;
+          const index=approvedSourceIndex(records.entries);
+          const candidates=new Map();
+          const known=new Set(snapshot.rows.flatMap(r=>[r.key,r.en,...(r.aliases??[])]));
+          const addCandidate=(source,where)=>{
+            const s=source.trim().replace(/\s+/g,' ');
+            if(!s||!/\p{L}/u.test(s)||known.has(s)||Object.hasOwn(dictionary,s))return;
+            const entry=candidates.get(s)??{source:s,where:[]};
+            if(!entry.where.includes(where))entry.where.push(where);
+            candidates.set(s,entry);
+          };
+          for(const {url,content} of files.filter(f=>/\/(?:main|talents|soul_linker)-[^/]+\.js$/.test(new URL(f.url).pathname))){
+            const name=new URL(url).pathname;
+            console.log('MODULE_IMPORTS '+JSON.stringify({name,imports:content.slice(0,3000)}));
+            const re=/\b(d|S)\(\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')\s*[,)]/g;
+            for(const m of content.matchAll(re)){
+              let s;try{s=m[2][0]==='"'?JSON.parse(m[2]):m[2].slice(1,-1)}catch{continue}
+              addCandidate(s,name+':'+m[1]);
+            }
+            for(const m of content.matchAll(/\b(?:textContent|innerText|title|placeholder)\s*=\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')/g)){
+              let s;try{s=m[1][0]==='"'?JSON.parse(m[1]):m[1].slice(1,-1)}catch{continue}
+              addCandidate(s,name+':literal DOM');
+            }
+          }
+          for(const [name,doc] of [['main HTML',html],['talents HTML',talents]]){
+            const clean=doc.replace(/<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi,'');
+            for(const m of clean.matchAll(/>([^<>]+)</g))addCandidate(m[1],name);
+            for(const m of clean.matchAll(/\b(?:title|aria-label|placeholder)\s*=\s*["']([^"']+)["']/g))addCandidate(m[1],name+':attribute');
+          }
+          console.log('LITERAL_COVERAGE '+JSON.stringify({candidates:candidates.size}));
+          for(const row of candidates.values()){
+            const r=await identify({kind:'inline',key:row.source,en:row.source});
+            console.log('LITERAL_CANDIDATE '+JSON.stringify({...row,approved:index.get(r.sourceHash)?.ko??null}));
+          }
+
           console.log('EXTRACT_COVERAGE '+JSON.stringify({tables:snapshot.tableCount,inline:snapshot.inlineCount,modules:files.filter(f=>/\.m?js$/.test(new URL(f.url).pathname)).length}));
 
           console.log('SUMMARY '+JSON.stringify({build:snapshot.build,release:snapshot.newsRelease,errors,newsScanFailed:snapshot.newsScanFailed,total:rows.length,missing:rows.filter(r=>r.status==='missing').length,changed:rows.filter(r=>r.status==='changed').length}));
