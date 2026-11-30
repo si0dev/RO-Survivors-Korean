@@ -138,3 +138,14 @@ test('literal MATK status label is extracted only when present',async()=>{
  assert.deepEqual(row,{kind:'ui',key:'MATK',en:'MATK'});
  assert.equal((await identify(row)).id,'86d3e7c31f49ae65d0ed9b41226d31e848df6a2e3b5684afb394b1fc671ff2ff');
 });
+
+test('story names cover direct speakers and referenced companion/elite arrays without evaluating game code',async()=>{
+ const {extractStoryNames}=await import('../src/core.mjs');
+ const source='const group=[{job:"mage",name:"Companion",color:"#111",look:{hair:1}}],elite=[{key:"knight",name:"Elite",color:"#222",look:{hair:2}}];class Scene{constructor(){w(this,"mateDefs",group.filter(x=>x.job));w(this,"speakers",{npc:{name:"Direct",color:"#333",actor:()=>this.npc},guard:{name:d("Guard"),color:"#444"},...Object.fromEntries(this.mateDefs.map((t,s)=>[s,{name:t.name,color:t.color}])),...Object.fromEntries(elite.map(t=>[t.key,{name:t.name,color:t.color}]))})}}';
+ assert.deepEqual(extractStoryNames(source),['Direct','Companion','Elite']);
+ assert.deepEqual(extractStoryNames('const other={name:"Unrelated",color:"#fff"};'),[]);
+ const {translateStorySpeaker}=await import('../src/language-adapter.mjs');
+ const translate=s=>s==='Direct'?'직접 화자':s;
+ assert.equal(translateStorySpeaker('Direct (멀리서)',translate),'직접 화자 (멀리서)');
+ assert.equal(translateStorySpeaker('Unknown (멀리서)',translate),'Unknown (멀리서)');
+});
