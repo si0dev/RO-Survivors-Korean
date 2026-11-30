@@ -90,3 +90,14 @@ test('wiki upgrade arrows and untranslated ASCII stat abbreviations retain exact
   assert.equal(await translate('STR +2 · +2 DEX'),Object.values(sources)[3]);
   assert.equal(await translate('STR +3 · +2 INT'),undefined);
 });
+
+test('long wiki prose restores repeated native labels only against approved hashes',async()=>{
+  const en='The Jeweler has three tabs. '+Array.from({length:12},(_,i)=>'Craft Jewel Dust '+(i+1)+'.').join(' ');
+  const actual=en.replaceAll('Jeweler','보석상').replaceAll('Craft','제작').replaceAll('Jewel Dust','보석 가루');
+  const entries={[await sha256(en)]:'보석상 설명'};
+  const labels={Jeweler:'보석상',Craft:'제작','Jewel Dust':'보석 가루'};
+  assert.equal(await createWikiTranslator(entries,labels)(actual),'보석상 설명');
+  assert.equal(await createWikiTranslator(entries,labels)(actual.replace('12.','13.')),undefined);
+  const conflicting=en.replaceAll('Craft','Create');
+  assert.equal(await createWikiTranslator({...entries,[await sha256(conflicting)]:'다른 설명'},{...labels,Create:'제작'})(actual),undefined);
+});

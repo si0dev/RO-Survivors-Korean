@@ -388,17 +388,46 @@ export function createWikiTranslator(entries,labels={}){
     if(restored.ambiguous||restored.value!==undefined)return restored.value;
     // Match the longest known native label at each position, including
     // unquoted names, stat labels and partially translated descriptions.
-    let candidates=[''],offset=0,matches=0;
+    const segments=[];
     for(let i=0;i<normalized.length;){
       const key=byInitial.get(normalized[i])?.find(k=>normalized.startsWith(k,i));
       if(!key){i++;continue;}
-      const options=[key,...reverse.get(key)];
-      if(++matches>8||candidates.length*options.length>256)return undefined;
-      candidates=candidates.flatMap(prefix=>options.map(option=>prefix+normalized.slice(offset,i)+option));
-      i+=key.length;offset=i;
+      segments.push({start:i,key});
+      i+=key.length;
     }
-    if(!matches)return undefined;
-    return (await approved(candidates.map(prefix=>prefix+normalized.slice(offset)),normalized)).value;
+    if(!segments.length)return undefined;
+    const rebuild=choose=>{
+      let value='',offset=0;
+      for(const {start,key} of segments){
+        value+=normalized.slice(offset,start)+choose(key);
+        offset=start+key.length;
+      }
+      return value+normalized.slice(offset);
+    };
+    let count=1;
+    for(const {key} of segments)count*=1+reverse.get(key).size;
+    if(segments.length<=8&&count<=LIMIT){
+      let candidates=[''],offset=0;
+      for(const {start,key} of segments){
+        candidates=candidates.flatMap(prefix=>[key,...reverse.get(key)].map(option=>prefix+normalized.slice(offset,start)+option));
+        offset=start+key.length;
+      }
+      return (await approved(candidates.map(prefix=>prefix+normalized.slice(offset)),normalized)).value;
+    }
+    // Long prose can repeat the same native label many times. Apply a
+    // consistent reverse choice per distinct label instead of branching at
+    // every occurrence. Never accept an unapproved hash or conflicting result.
+    const keys=[...new Set(segments.map(({key})=>key))];
+    const originalCount=keys.reduce((n,key)=>n*reverse.get(key).size,1);
+    const optionalCount=keys.reduce((n,key)=>n*(1+reverse.get(key).size),1);
+    if(originalCount>LIMIT)return undefined;
+    const includeIdentity=optionalCount<=LIMIT;
+    let assignments=[new Map()];
+    for(const key of keys){
+      const options=includeIdentity?[key,...reverse.get(key)]:[...reverse.get(key)];
+      assignments=assignments.flatMap(map=>options.map(option=>new Map([...map,[key,option]])));
+    }
+    return (await approved(assignments.map(map=>rebuild(key=>map.get(key))),normalized)).value;
   }
   return async value=>{
     if(typeof value!=='string'||!value.trim())return undefined;
