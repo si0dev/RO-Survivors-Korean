@@ -84,6 +84,50 @@ export function readNewsReleases(files) {
   if(!releases.length||releases[0].rows.length<2)throw Error('No published news');
   return releases;
 }
+// Read story speaker definitions, including the arrays spread into the speaker map.
+export function extractStoryNames(source) {
+  const names=new Set();
+  const identifier='[A-Za-z_$][\\w$]*';
+  const literal=String.raw`("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')`;
+  const collect=body=>{
+    for(const m of body.matchAll(new RegExp('\\bname\\s*:\\s*'+literal+'\\s*,\\s*color\\s*:','g')))names.add(decodeString(m[1]));
+  };
+  // Skip quoted strings while locating the end of the observed static object/array.
+  const block=(start,open,close)=>{
+    let depth=0,quote=null;
+    for(let i=start;i<source.length;i++){
+      const c=source[i];
+      if(quote){if(c==='\\')i++;else if(c===quote)quote=null;continue;}
+      if(c==='"'||c==="'"||c.charCodeAt(0)===96){quote=c;continue;}
+      if(c===open)depth++;
+      if(c===close&&--depth===0)return source.slice(start,i+1);
+    }
+    throw Error('Unterminated story definition');
+  };
+  for(const m of source.matchAll(/(?:\b[\w$]+\s*\(\s*this\s*,\s*["']speakers["']\s*,\s*|this\.speakers\s*=\s*)\{/g)){
+    const body=block(m.index+m[0].lastIndexOf('{'),'{','}');
+    collect(body);
+    const arrays=new Set();
+    for(const spread of body.matchAll(new RegExp('Object\\.fromEntries\\(\\s*(this\\.)?('+identifier+')\\.map\\(','g'))){
+      let id=spread[2];
+      if(spread[1]){
+        const before=source.slice(0,m.index);
+        const init=[...before.matchAll(new RegExp('\\b[\\w$]+\\(\\s*this\\s*,\\s*["\\x27]'+escapeRegExp(id)+'["\\x27]\\s*,\\s*('+identifier+')\\.filter\\(','g'))].at(-1);
+        if(!init)throw Error('Unresolved story speaker array: '+id);
+        id=init[1];
+      }
+      arrays.add(id);
+    }
+    for(const id of arrays){
+      const declarations=[...source.matchAll(new RegExp('(?:\\b(?:const|let|var)\\s+|,)\\s*'+escapeRegExp(id)+'\\s*=\\s*\\[','g'))].filter(x=>x.index<m.index);
+      const def=declarations.at(-1);
+      if(!def)throw Error('Story speaker array not found: '+id);
+      collect(block(def.index+def[0].lastIndexOf('['),'[',']'));
+    }
+  }
+  return [...names];
+}
+
 export function extractSnapshot(files) {
   const js=files.filter(f=>/\.m?js$/i.test(new URL(f.url).pathname) && typeof f.content==='string');
   const builds=new Set(js.map(f=>f.content.match(/RO Survivors[^*\n]*?Build\s+([0-9a-f]{7,64})\b/i)?.[1]).filter(Boolean));
@@ -110,6 +154,8 @@ export function extractSnapshot(files) {
     for(const {content:source} of js){
       for(const match of source.matchAll(/\b(?:str|agi|vit|int|dex|luk)\s*:\s*\{\s*bonus\s*:\s*[\w$]+\s*,\s*suffix\s*:\s*"([^"]+)"/g))names.add(match[1]);
     }
+    // Story actors can bypass the shared language table. Reuse an existing UI key when present.
+    for(const {content:source} of js)for(const name of extractStoryNames(source))if(!keys.has(name))names.add(name);
     // The resource manifest contains the original item and card names.
     for(const f of files){
       if(!/\/manifest\.json$/i.test(new URL(f.url).pathname)) continue;

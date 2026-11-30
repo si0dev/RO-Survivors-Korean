@@ -67,6 +67,14 @@ export function createGearScoreTooltip(){
     }
   };
 }
+// The game appends a localized distance label to some speaker names.
+export function translateStorySpeaker(value,translate){
+  if(typeof value!=='string')return value;
+  const full=translate(value);
+  if(full!==value)return full;
+  const match=/^(.+?)(\s+\([^()]+\))$/.exec(value);
+  return match?translate(match[1])+match[2]:value;
+}
 export function installLanguageAdapter(entries,engineVersion,newsEntries={},wikiEntries={},nameEntries={}) {
   if (window.__roKoLocal) return;
   const dictionary=new Map(Object.entries(entries));
@@ -196,7 +204,8 @@ export function installLanguageAdapter(entries,engineVersion,newsEntries={},wiki
     }
     const loot = translateLootToast(v,node.parentElement,lookup,translate);
     const gear=isGearNameElement(node.parentElement)?translateGearName(v):v;
-    const next = loot !== v ? loot : gear !== v ? gear : translate(v,!!node.parentElement?.closest('#news-body, #news-tabs'));
+    const story = node.parentElement?.id==='story-name' ? translateStorySpeaker(v,translate) : v;
+    const next = story !== v ? story : loot !== v ? loot : gear !== v ? gear : translate(v,!!node.parentElement?.closest('#news-body, #news-tabs'));
     if (v !== next) { originals.set(node, [v,next]); node.nodeValue = next; }
   }
   function translateAttr(el, key) {

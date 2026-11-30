@@ -264,7 +264,7 @@ async function scanPack(main,pack){
   try{snapshot=await sourceSnapshot(main);}
   catch(error){
     if(main.kind==='talents'){
-      const fallback=matchingTalentFallback(main,await sha256(JSON.stringify(pack)),getSaved('scan-v6:main'));
+      const fallback=matchingTalentFallback(main,await sha256(JSON.stringify(pack)),getSaved('scan-v7:main'));
       if(fallback)return fallback;
     }
     throw error;
@@ -316,7 +316,7 @@ export async function startBrowser(embedded,engineVersion){
       setSaved('translation',{version:embedded.version,hash:await sha256(JSON.stringify(embedded)),pack:embedded});
     }
     const main=await gameMain();
-    const scanKey=main.kind==='talents'?'scan-v6:talents':'scan-v6:main';
+    const scanKey=main.kind==='talents'?'scan-v7:talents':'scan-v7:main';
     let refreshAdapter;
     const applyPack=(pack,result)=>{
       if(!result?.dictionary)throw Error('Translation scan failed');
