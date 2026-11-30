@@ -8,6 +8,7 @@ const origin='https://ro-survivors.com';
 const browser=await chromium.launch({headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const verify=process.argv.includes('--verify');
+const privateDetails=process.env.GITHUB_ACTIONS!=='true';
 const all=process.argv.includes('--all');
 const outputIndex=process.argv.indexOf('--output');
 const output=outputIndex===-1?null:process.argv[outputIndex+1];
@@ -37,7 +38,7 @@ async function scanWiki(korean=false){
   const body=(await page.locator('#npc-text').textContent()??'').trim();
   const buttons=dialog.locator('#npc-options button');
   const labels=await buttons.allTextContents();
-  console.log('STARTUP NOTICE '+JSON.stringify({title,body:body.slice(0,500),labels}));
+  console.log('STARTUP NOTICE '+JSON.stringify(privateDetails?{title,body:body.slice(0,500),labels}:{titleHash:sha(title),bodyHash:sha(body),buttonCount:labels.length}));
   if(title==='You now need an account'&&body==='You need an account to play RO Survivors. It is free and asks for no email.'&&labels.length===2&&labels.includes('I have an account')&&labels.includes('Create account')){
    // Choose the ordinary login view; never submit credentials or create an account.
    await buttons.getByText('I have an account',{exact:true}).click({noWaitAfter:true});
@@ -183,7 +184,7 @@ try{
   await writeFile(output,JSON.stringify({build:currentBuild,rows}),{mode:0o600});
   if(all)console.log('WIKI_ALL_EXTRACTED='+rows.length);
  }
- else for(const row of missing)console.log('WIKIROW '+JSON.stringify(row));
+ else for(const row of missing)console.log('WIKIROW '+JSON.stringify(privateDetails?row:{id:row.id,sourceHash:row.sourceHash}));
  if(verify){
   const korean=await scanWiki(true);
   if(korean.currentBuild!==currentBuild)throw Error('Game updated during wiki verification');
@@ -201,7 +202,7 @@ try{
     if(actual[position]===norm(expected))continue;
     failed++;
     if(actual[position]===undefined)structure++;
-    console.log('WIKI_APPLY_FAILURE '+JSON.stringify({view,position,sourceHash:hash,en,expected,actual:actual[position]??null,...(actual[position]===undefined?{nearby:Object.entries(actual).filter(([p])=>p.startsWith(position.split('/').slice(0,-2).join('/')+'/')).slice(0,12)}:{})}));
+    console.log('WIKI_APPLY_FAILURE '+JSON.stringify(privateDetails?{view,position,sourceHash:hash,en,expected,actual:actual[position]??null,...(actual[position]===undefined?{nearby:Object.entries(actual).filter(([p])=>p.startsWith(position.split('/').slice(0,-2).join('/')+'/')).slice(0,12)}:{})}:{view,position,sourceHash:hash,missing:actual[position]===undefined}));
    }
   }
   for(const view of korean.views.keys())if(!views.has(view)){structure++;console.log('WIKI_STRUCTURE '+JSON.stringify({view,reason:'extra view'}));}

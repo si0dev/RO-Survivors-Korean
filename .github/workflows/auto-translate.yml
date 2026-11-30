@@ -46,10 +46,42 @@ jobs:
       - run: |
           python tools/llm/pipeline-test.py -v
           python -m compileall -q tools/llm
-          bash -n tools/llm/workflow.sh
+          bash -n tools/llm/workflow.sh tools/llm/drive-transfer.sh
           bash test/colab-adc-failover.sh
           bash test/isolated-adc-worker.sh
           node --test test/llm-update.test.mjs
+      - name: Restore rclone for private transfer smoke test
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.run_attempt == 1 && startsWith(github.event.head_commit.message, 'Verify private transfer:')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore rclone
+      - name: Verify private transfer with synthetic data only
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.run_attempt == 1 && startsWith(github.event.head_commit.message, 'Verify private transfer:')
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d "$RUNNER_TEMP/transfer-smoke.XXXXXX")
+          cleanup() {
+            local status=$?
+            trap - EXIT
+            bash tools/llm/drive-transfer.sh delete || status=1
+            rm -rf "$tmp"
+            exit "$status"
+          }
+          trap cleanup EXIT
+          mkdir "$tmp/input" "$tmp/result" "$tmp/audit"
+          printf 'synthetic smoke plan\n' > "$tmp/input/update-plan.enc"
+          printf 'synthetic smoke result\n' > "$tmp/result/update-result.enc"
+          printf '{"synthetic":true}\n' > "$tmp/audit/manifest.json"
+          printf 'synthetic smoke audit\n' > "$tmp/audit/batch-0001.enc"
+          for kind in input result audit; do
+            bash tools/llm/drive-transfer.sh put "$kind" "$tmp/$kind"
+            bash tools/llm/drive-transfer.sh get "$kind" "$tmp/read-$kind"
+            diff -qr "$tmp/$kind" "$tmp/read-$kind"
+          done
+          echo PRIVATE_TRANSFER_ROUNDTRIP_PASS
   inventory:
     needs: contract
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !(github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Run full live audit:') || startsWith(github.event.head_commit.message, 'Refactor Colab jobs:')))
@@ -335,23 +367,3 @@ jobs:
             bash tools/llm/drive-transfer.sh keep-if-complete
           fi
           bash tools/llm/drive-transfer.sh prune
-  legacy-artifact-cleanup:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: write
-      pull-requests: read
-    timeout-minutes: 5
-    steps:
-      - name: Remove obsolete transfer artifacts already retained as PR 29
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          run=46360846486
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e '.status == "completed" and .path == ".github/workflows/auto-translate.yml"' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/pulls/29" | jq -e '.head.sha == "2381cdd152d62998b7b5dbe296c9708d66005d55"' >/dev/null
-          ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[]|select((.id==15350572865 and .name=="ro-translation-result") or (.id==15350232202 and .name=="ro-translation-input"))|.id')
-          for id in $ids; do gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" | jq -e '[.artifacts[] | select(.id==15350572865 or .id==15350232202)] | length == 0' >/dev/null
-          echo "Obsolete GitHub transfer artifacts removed."

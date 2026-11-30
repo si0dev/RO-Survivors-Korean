@@ -123,7 +123,7 @@ jobs:
           const unmatched=Object.entries(records.entries).filter(([id,r])=>r.scope!=='wiki'&&!seen.has(id));
           console.log('AUDIT '+JSON.stringify({build:snapshot.build,scope:'game-talents-news',complete,unmatched:unmatched.length}));
           for(const [id,r] of unmatched)console.log('UNMATCHED '+JSON.stringify({id,sourceHash:r.sourceHash}));
-          for(const row of rows.filter(r=>r.status!=='translated')) console.log('WORKROW '+JSON.stringify(row));
+          for(const row of rows.filter(r=>r.status!=='translated')) console.log('WORKROW '+JSON.stringify({id:row.id,sourceHash:row.sourceHash,status:row.status}));
           NODE
   extract-wiki:
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'wiki') || (github.event_name == 'schedule' && github.event.schedule == '0 2 * * *') || github.event_name == 'push' }}

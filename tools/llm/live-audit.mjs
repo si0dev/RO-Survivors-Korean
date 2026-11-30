@@ -103,7 +103,7 @@ async function summarize(dir,results){
  const processed=[...summaries.values()].reduce((n,r)=>n+r.count,0);
  const summary={build:manifest.build,expected:manifest.total,processed,unprocessed:manifest.total-processed,completedBatches:summaries.size,totalBatches:manifest.batches.length,missingBatches:missing.map(b=>b.batch),metrics:totals};
  console.log('LIVE_AUDIT_FINAL '+JSON.stringify(summary));
- for(const e of examples.slice(0,20))console.log('LIVE_AUDIT_EXAMPLE '+JSON.stringify(e));
+ if(process.env.GITHUB_ACTIONS!=='true')for(const e of examples.slice(0,20))console.log('LIVE_AUDIT_EXAMPLE '+JSON.stringify(e));
  if(process.env.GITHUB_STEP_SUMMARY){
   const lines=['# Full live translation audit','', 'Build: '+manifest.build,'','Processed: '+processed+'/'+manifest.total+' (batches '+summaries.size+'/'+manifest.batches.length+')','','| Metric | Count |','| --- | ---: |',...Object.entries(totals).map(([k,v])=>'| '+k+' | '+v+' |'),'','Reference wording matches and Qwen opinions are diagnostics, not proof of human-level translation accuracy. No candidates were published.'];
   await import('node:fs/promises').then(fs=>fs.appendFile(process.env.GITHUB_STEP_SUMMARY,lines.join('\n')+'\n'));
