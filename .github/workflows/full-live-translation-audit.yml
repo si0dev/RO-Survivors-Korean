@@ -86,6 +86,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci-dependencies.sh restore browser
+      - name: Restore rclone dependencies from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore rclone
       - name: Extract every live game and wiki source including existing translations
         run: |
           umask 077
@@ -97,13 +101,10 @@ jobs:
           AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: |
           node tools/llm/live-audit.mjs prepare "$RUNNER_TEMP/live-audit-source" "$RUNNER_TEMP/live-audit-input"
-      - uses: actions/upload-artifact@v6
-        with:
-          name: ro-translation-input
-          path: ${{ runner.temp }}/live-audit-input/
-          retention-days: 1
-          if-no-files-found: error
-          overwrite: true
+      - name: Transfer sealed audit inputs privately
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: bash tools/llm/drive-transfer.sh put audit "$RUNNER_TEMP/live-audit-input"
       - if: always()
         run: rm -rf "$RUNNER_TEMP/live-audit-source" "$RUNNER_TEMP/live-audit-input"
   adc_primary:
@@ -151,17 +152,20 @@ jobs:
           echo "Exactly one allocated worker completed the audit."
   discard:
     needs: [inventory, adc_primary, adc_v2, adc_v3, finish]
-    if: always() && needs.inventory.result == 'success'
+    if: always() && needs.inventory.result != 'skipped' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
-      actions: write
       contents: read
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - name: Delete transient encrypted translation artifacts
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Restore rclone dependencies from release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '.artifacts[]|select(.name=="ro-translation-input" or .name=="ro-translation-result")|.id')
-          for id in $ids; do gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done
+        run: bash tools/ci-dependencies.sh restore rclone
+      - name: Delete temporary private audit data
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: bash tools/llm/drive-transfer.sh delete

@@ -29,10 +29,14 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v7
-        with:
-          name: ro-translation-input
-          path: ${{ runner.temp }}/translation-input
+      - name: Restore rclone dependencies from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore rclone
+      - name: Download private sealed plan
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.DRIVE }}
+        run: bash tools/llm/drive-transfer.sh get input "$RUNNER_TEMP/translation-input"
       - name: Initialize private paths
         run: |
           echo "RO_KAGGLE_LLM_DIR=$RUNNER_TEMP/ro-update-llm" >> "$GITHUB_ENV"
@@ -68,15 +72,12 @@ jobs:
         env:
           AUDIT_SEAL_SECRET: ${{ secrets.DRIVE }}
         run: node tools/llm/update-transfer.mjs pack-result "$RO_KAGGLE_LLM_DIR" "$RUNNER_TEMP/translation-result"
-      - uses: actions/upload-artifact@v6
+      - name: Transfer verified results privately
         id: upload
         if: ${{ !cancelled() && steps.seal.outcome == 'success' }}
-        with:
-          name: ro-translation-result
-          path: ${{ runner.temp }}/translation-result/
-          retention-days: 1
-          if-no-files-found: error
-          overwrite: true
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.DRIVE }}
+        run: bash tools/llm/drive-transfer.sh put result "$RUNNER_TEMP/translation-result"
       - name: Always reconcile exact session and verify account idle
         id: cleanup
         if: always() && steps.translate.outcome != 'skipped' && steps.translate.outcome != ''

@@ -81,6 +81,10 @@ jobs:
         run: |
           count=$(gh pr list --state open --head automation/translation-update --json number --jq length)
           echo "run=$([[ $count == 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Restore rclone dependencies from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore rclone
       - name: Select normal or recovery mode
         id: mode
         env:
@@ -98,6 +102,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
           SOURCE_RUN: ${{ steps.mode.outputs.run }}
         run: |
           set -euo pipefail
@@ -111,11 +116,11 @@ jobs:
           # Only unrelated workflow configuration and this recovery implementation may differ.
           git diff --quiet "$source_sha" "$GITHUB_SHA" -- . ':(exclude).github/workflows/auto-translate.yml' ':(exclude).github/workflows/extract-wiki.yml' ':(exclude).github/workflows/kaggle-replica.yml' ':(exclude).github/workflows/cleanup-actions-history.yml'
           # Decrypt using the source run's authenticated key, then reseal for this run.
-          gh run download "$SOURCE_RUN" --name ro-translation-input --dir "$RUNNER_TEMP/translation-input"
+          bash tools/llm/drive-transfer.sh get input "$RUNNER_TEMP/translation-input" "$SOURCE_RUN"
           GITHUB_RUN_ID="$SOURCE_RUN" node tools/llm/update-transfer.mjs unpack-plan "$RUNNER_TEMP/translation-input" "$UPDATE_DIR" "$LLM_DIR"
           pending=$(node -p 'require(process.env.LLM_DIR+"/pending.json").length')
           if [[ "$pending" != 0 ]]; then
-            gh run download "$SOURCE_RUN" --name ro-translation-result --dir "$RUNNER_TEMP/translation-result"
+            bash tools/llm/drive-transfer.sh get result "$RUNNER_TEMP/translation-result" "$SOURCE_RUN"
             GITHUB_RUN_ID="$SOURCE_RUN" node tools/llm/update-transfer.mjs unpack-result "$RUNNER_TEMP/translation-result" "$LLM_DIR"
             node tools/llm/update-transfer.mjs pack-result "$LLM_DIR" "$RUNNER_TEMP/translation-result"
           fi
@@ -142,22 +147,16 @@ jobs:
         env:
           AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: node tools/llm/update-transfer.mjs pack-plan "$UPDATE_DIR" "$RUNNER_TEMP/translation-input"
-      - uses: actions/upload-artifact@v6
+      - name: Transfer sealed plan privately
         if: steps.plan.outcome == 'success' || steps.recover.outcome == 'success'
-        with:
-          name: ro-translation-input
-          path: ${{ runner.temp }}/translation-input/
-          retention-days: 1
-          if-no-files-found: error
-          overwrite: true
-      - uses: actions/upload-artifact@v6
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: bash tools/llm/drive-transfer.sh put input "$RUNNER_TEMP/translation-input"
+      - name: Transfer recovered verified results privately
         if: steps.recover.outcome == 'success' && steps.recover.outputs.pending != '0'
-        with:
-          name: ro-translation-result
-          path: ${{ runner.temp }}/translation-result/
-          retention-days: 1
-          if-no-files-found: error
-          overwrite: true
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: bash tools/llm/drive-transfer.sh put result "$RUNNER_TEMP/translation-result"
       - if: always()
         run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
   kaggle_primary:
@@ -205,6 +204,8 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+    outputs:
+      committed: ${{ steps.publish.outputs.committed }}
     env:
       HAS_PENDING: ${{ needs.inventory.outputs.pending != '0' }}
       HAS_SELECTED: ${{ needs.inventory.outputs.recovered == 'true' || (needs.kaggle_primary.result == 'success' && needs.kaggle_primary.outputs.availability == 'allocated') || (needs.adc_primary.result == 'success' && needs.adc_primary.outputs.availability == 'allocated') || (needs.adc_v2.result == 'success' && needs.adc_v2.outputs.availability == 'allocated') || (needs.adc_v3.result == 'success' && needs.adc_v3.outputs.availability == 'allocated') }}
@@ -225,15 +226,19 @@ jobs:
         run: |
           echo "UPDATE_DIR=$RUNNER_TEMP/ro-update" >> "$GITHUB_ENV"
           echo "LLM_DIR=$RUNNER_TEMP/ro-update-llm" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v7
-        with:
-          name: ro-translation-input
-          path: ${{ runner.temp }}/translation-input
-      - uses: actions/download-artifact@v7
+      - name: Restore rclone dependencies from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore rclone
+      - name: Download private sealed plan
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: bash tools/llm/drive-transfer.sh get input "$RUNNER_TEMP/translation-input"
+      - name: Download private verified results
         if: env.HAS_PENDING == 'true'
-        with:
-          name: ro-translation-result
-          path: ${{ runner.temp }}/translation-result
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: bash tools/llm/drive-transfer.sh get result "$RUNNER_TEMP/translation-result"
       - name: Restore sealed plan and verified results
         env:
           AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
@@ -265,6 +270,7 @@ jobs:
           expected=$(node -p 'require(process.env.UPDATE_DIR+"/summary.json").build')
           test "$(node tools/llm/extract-update.mjs --build-only)" = "$expected"
       - name: Open candidate update pull request
+        id: publish
         if: success() && steps.apply.outcome == 'success' && steps.apply.outputs.count != '0'
         env:
           GH_TOKEN: ${{ secrets.TRANSLATION_UPDATE_TOKEN || github.token }}
@@ -285,24 +291,67 @@ jobs:
           gh auth setup-git
           old=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
           git push --force-with-lease="refs/heads/$branch:$old" origin "HEAD:refs/heads/$branch"
+          test "$(git ls-remote origin "refs/heads/$branch" | cut -f1)" = "$(git rev-parse HEAD)"
+          echo "committed=true" >> "$GITHUB_OUTPUT"
           summary=$(node -p 'const s=require(process.env.UPDATE_DIR+"/summary.json"); "Build "+s.build+"; memory "+s.memory+"; model candidates "+s.model+"; unresolved "+s.unresolved.length')
           gh pr create --base main --head "$branch" --title "Korean translation update" --body "$summary. Model candidates require review before merge. Rejected rows are not imported."
       - if: always()
         run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
   discard:
     needs: [inventory, kaggle_primary, adc_primary, adc_v2, adc_v3, finish]
-    # On failure the encrypted artifacts expire naturally after one day, enabling recovery.
-    if: always() && needs.inventory.result == 'success' && needs.finish.result == 'success'
+    if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.inventory.result != 'skipped'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Restore rclone dependencies from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore rclone
+      - name: Remove unnecessary private transfer data
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+          GH_TOKEN: ${{ github.token }}
+          COMMITTED: ${{ needs.finish.outputs.committed }}
+          FINISH: ${{ needs.finish.result }}
+          RECOVERED: ${{ needs.inventory.outputs.recovered }}
+          SOURCE_RUN: ${{ inputs.recover_run || '' }}
+        run: |
+          set -euo pipefail
+          # A verified branch is the durable result, even if PR creation failed.
+          if [[ "$COMMITTED" == true || "$FINISH" == success ]]; then
+            bash tools/llm/drive-transfer.sh delete
+            if [[ "$RECOVERED" == true && -n "$SOURCE_RUN" ]]; then
+              bash tools/llm/drive-transfer.sh delete "" "" "$SOURCE_RUN"
+            fi
+          else
+            # A plan alone is not worth preserving. Keep a complete sealed result
+            # privately for a bounded recovery window only when needed.
+            bash tools/llm/drive-transfer.sh keep-if-complete
+          fi
+          bash tools/llm/drive-transfer.sh prune
+  legacy-artifact-cleanup:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       actions: write
-      contents: read
+      pull-requests: read
     timeout-minutes: 5
     steps:
-      - name: Delete transient encrypted translation artifacts
+      - name: Remove obsolete transfer artifacts already retained as PR 29
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '.artifacts[]|select(.name=="ro-translation-input" or .name=="ro-translation-result")|.id')
+          run=46360846486
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e '.status == "completed" and .path == ".github/workflows/auto-translate.yml"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/pulls/29" | jq -e '.head.sha == "2381cdd152d62998b7b5dbe296c9708d66005d55"' >/dev/null
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[]|select((.id==15350572865 and .name=="ro-translation-result") or (.id==15350232202 and .name=="ro-translation-input"))|.id')
           for id in $ids; do gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" | jq -e '[.artifacts[] | select(.id==15350572865 or .id==15350232202)] | length == 0' >/dev/null
+          echo "Obsolete GitHub transfer artifacts removed."

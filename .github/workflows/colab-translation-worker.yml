@@ -39,10 +39,6 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v7
-        with:
-          name: ro-translation-input
-          path: ${{ runner.temp }}/translation-input
       - name: Restore python dependencies from release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -51,6 +47,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci-dependencies.sh restore rclone
+      - name: Download private sealed plan
+        if: inputs.mode == 'update'
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.DRIVE }}
+        run: bash tools/llm/drive-transfer.sh get input "$RUNNER_TEMP/translation-input"
+      - name: Download private sealed audit input
+        if: inputs.mode == 'audit'
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.DRIVE }}
+        run: bash tools/llm/drive-transfer.sh get audit "$RUNNER_TEMP/translation-input"
       - name: Prepare shared Drive cache independently of ADC
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.DRIVE }}
@@ -98,6 +104,11 @@ jobs:
         env:
           AUDIT_SEAL_SECRET: ${{ secrets.DRIVE }}
         run: node tools/llm/update-transfer.mjs pack-result "$RUNNER_TEMP/ro-update-llm" "$RUNNER_TEMP/translation-result"
+      - name: Transfer verified results privately
+        if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update'
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.DRIVE }}
+        run: bash tools/llm/drive-transfer.sh put result "$RUNNER_TEMP/translation-result"
       - name: Release only this worker's Colab and erase credentials
         if: always()
         run: |
@@ -106,14 +117,6 @@ jobs:
       - name: Report actual audit results including incomplete batches
         if: always() && steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'audit'
         run: node tools/llm/live-audit.mjs summarize "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/live-audit-result"
-      - uses: actions/upload-artifact@v6
-        if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update'
-        with:
-          name: ro-translation-result
-          path: ${{ runner.temp }}/translation-result/
-          retention-days: 1
-          if-no-files-found: error
-          overwrite: true
       - name: Remove all temporary files
         if: always()
         run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/live-audit-result" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
