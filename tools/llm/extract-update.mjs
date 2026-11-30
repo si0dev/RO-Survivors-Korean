@@ -48,8 +48,10 @@ else{
    unique.set(r.id,r);
   }
  }
+ // Production and manual diagnostics share the same expanded sourceSnapshot.
  const records=await loadRecords();
  const rows=all?[...unique.values()]:(await worklist({rows:[...unique.values()]},records.entries)).filter(r=>r.status!=='translated');
  await writeFile(output,JSON.stringify({build:main.build,rows}),{mode:0o600});
  console.log('GAME_UPDATE_BUILD='+main.build+(all?' ALL_EXTRACTED=':' NEW_OR_CHANGED=')+rows.length);
+ console.log('EXTRACTION_COVERAGE '+JSON.stringify({total:unique.size,inline:[...unique.values()].filter(r=>r.kind==='inline').length,tables:snapshots.map(s=>s.tableCount)}));
 }
