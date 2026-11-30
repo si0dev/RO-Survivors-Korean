@@ -17,11 +17,30 @@ test('translation runtime, build configuration and unknown boundaries invalidate
   assert.notEqual(wikiRuntimeKey(browser,session,JSON.stringify({...JSON.parse(pkg),scripts:{test:'changed'}})),key);
   assert.notEqual(wikiRuntimeKey(browser.replace('// Keep status presentation separate from the translation session.','// moved boundary'),session,pkg),key);
 });
-test('UI files do not trigger immediate wiki extraction',()=>{
-  const push=workflow.slice(workflow.indexOf('  push:'),workflow.indexOf('  pull_request:',workflow.indexOf('  push:')));
-  assert.doesNotMatch(push,/src\/|package\.json|\.github\/workflows/);
-  assert.match(push,/tools\/extract-wiki\.mjs/);
-  assert.match(push,/translations\/wiki-fixed\.json/);
-  assert.match(workflow,/cron: '0 2 \* \* \*'/);
-  assert.match(workflow,/workflow_dispatch/);
+test('standalone wiki checks run only for explicit dispatch or relevant code changes',()=>{
+  const triggers=workflow.slice(workflow.indexOf('\non:'),workflow.indexOf('\npermissions:'));
+  const push=triggers.slice(triggers.indexOf('  push:'),triggers.indexOf('  pull_request:'));
+  const paths=[...push.matchAll(/^\s+- '([^']+)'$/gm)].map(m=>m[1]);
+  assert.deepEqual(paths.sort(),[
+    'tools/extract-wiki.mjs','src/core.mjs','src/language-adapter.mjs',
+    'tools/records.mjs','tools/build.mjs','tools/wiki-verification-key.mjs'
+  ].sort());
+  assert.doesNotMatch(triggers,/^\s+schedule:/m);
+  assert.match(triggers,/workflow_dispatch:/);
+  assert.match(workflow,/inputs\.task == 'wiki'/);
+});
+test('automatic translation owns the sole daily scan and never chains after PR merge or wiki verification',async()=>{
+  const auto=await readFile(new URL('../.github/workflows/auto-translate.yml',import.meta.url),'utf8');
+  const triggers=auto.slice(auto.indexOf('\non:'),auto.indexOf('\npermissions:'));
+  assert.deepEqual([...triggers.matchAll(/cron: '([^']+)'/g)].map(m=>m[1]),['30 2 * * *']);
+  assert.doesNotMatch(triggers,/^\s+(workflow_run|pull_request_target):/m);
+  const inventory=auto.slice(auto.indexOf('  inventory:\n'),auto.indexOf('  kaggle_primary:\n'));
+  const guard=inventory.match(/^    if: (.+)$/m)?.[1];
+  assert.ok(guard);
+  assert.match(guard,/github\.event_name == 'schedule'/);
+  assert.match(guard,/github\.event_name == 'workflow_dispatch'/);
+  assert.match(guard,/github\.event_name == 'push' && \(startsWith\(github\.event\.head_commit\.message, 'Recover verified translation:'\) \|\| startsWith\(github\.event\.head_commit\.message, 'Run automatic translation:'\)\)/);
+  assert.equal([...inventory.matchAll(/node tools\/extract-wiki\.mjs --output/g)].length,1);
+  assert.match(auto,/node tools\/extract-wiki\.mjs --verify/);
+  assert.doesNotMatch(auto,/^\s+fi\s+':\(exclude\)/m);
 });
