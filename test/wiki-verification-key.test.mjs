@@ -22,7 +22,7 @@ test('standalone wiki checks run only for explicit dispatch or relevant code cha
   const push=triggers.slice(triggers.indexOf('  push:'),triggers.indexOf('  pull_request:'));
   const paths=[...push.matchAll(/^\s+- '([^']+)'$/gm)].map(m=>m[1]);
   assert.deepEqual(paths.sort(),[
-    'tools/extract-wiki.mjs','src/core.mjs','src/language-adapter.mjs',
+    'tools/extract-wiki.mjs','src/core.mjs','src/language-adapter.mjs','src/browser.mjs','tools/llm/extract-update.mjs',
     'tools/records.mjs','tools/build.mjs','tools/wiki-verification-key.mjs'
   ].sort());
   assert.doesNotMatch(triggers,/^\s+schedule:/m);
