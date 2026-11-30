@@ -75,6 +75,27 @@ export function translateStorySpeaker(value,translate){
   const match=/^(.+?)(\s+\([^()]+\))$/.exec(value);
   return match?translate(match[1])+match[2]:value;
 }
+// Pet detail messages interpolate original monster names after localization.
+export function createPetTextTranslator(names,labels={}){
+  const sources=Object.entries(names??{}).filter(([s,k])=>/^[A-Za-z][A-Za-z0-9 .'-]*$/.test(s)&&/[가-힣]/.test(k)&&s!==k).sort((a,b)=>b[0].length-a[0].length);
+  const map=new Map(sources);
+  const escape=s=>s.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g,'\\export function installLanguageAdapter(');
+  const re=sources.length?new RegExp('(?<![A-Za-z0-9])(?:'+sources.map(([s])=>escape(s)).join('|')+')(?![A-Za-z0-9])','g'):null;
+  const affinity={Neutral:'보통',Cordial:'친밀함',Loyal:'절친함',Leal:'절친함','무속성':'보통'};
+  return (value,parent)=>{
+    if(typeof value!=='string'||!parent?.closest('#cp-pet-detail'))return value;
+    const s=value.trim();
+    if(parent.matches('b')&&parent.parentElement?.matches('.muted')&&/친밀도|Intimacy|Intimidad/.test(parent.parentElement.textContent??'')&&Object.hasOwn(affinity,s))return value.replace(s,affinity[s]);
+    if(/^\s*·\s*/.test(value))return value.replace(/\b(?:Cordial|Loyal|Leal|Neutral)\b/g,k=>affinity[k]);
+    // Never replace arbitrary text outside the game's known pet description.
+    if(!/[가-힣]/.test(s)||!/(?:드롭|진화|필요합니다|처치|친밀도)/.test(s))return value;
+    let next=re?value.replace(re,k=>map.get(k)):value;
+    // The drop-source field contains a comma-separated list of stage names.
+    if(/드롭/.test(next))next=next.replace(/\(([^()]+)\)(?=\.?$)/g,(all,body)=>'('+body.split(', ').map(k=>labels[k]??k).join(', ')+')');
+    return next;
+  };
+}
+
 export function installLanguageAdapter(entries,engineVersion,newsEntries={},wikiEntries={},nameEntries={}) {
   if (window.__roKoLocal) return;
   const dictionary=new Map(Object.entries(entries));
@@ -83,6 +104,7 @@ export function installLanguageAdapter(entries,engineVersion,newsEntries={},wiki
   const inWiki=el=>!!el?.closest('#wk-nav, #wk-detail, #wk-search, #wk-close');
   const lookup = s => dictionary.get(s);
   let translateGearName=createGearNameTranslator(nameEntries);
+  let translatePetText=createPetTextTranslator(nameEntries,entries);
   // Build reusable rules once rather than for each untranslated string.
   const rules = [
         [/^(Points remaining|Remaining points|Puntos restantes):?\s*(\d+)$/i, m => `남은 포인트: ${m[2]}`],
@@ -205,7 +227,8 @@ export function installLanguageAdapter(entries,engineVersion,newsEntries={},wiki
     const loot = translateLootToast(v,node.parentElement,lookup,translate);
     const gear=isGearNameElement(node.parentElement)?translateGearName(v):v;
     const story = node.parentElement?.id==='story-name' ? translateStorySpeaker(v,translate) : v;
-    const next = story !== v ? story : loot !== v ? loot : gear !== v ? gear : translate(v,!!node.parentElement?.closest('#news-body, #news-tabs'));
+    const translated = story !== v ? story : loot !== v ? loot : gear !== v ? gear : translate(v,!!node.parentElement?.closest('#news-body, #news-tabs'));
+    const next=translatePetText(translated,node.parentElement);
     if (v !== next) { originals.set(node, [v,next]); node.nodeValue = next; }
   }
   function translateAttr(el, key) {
@@ -374,7 +397,7 @@ export function installLanguageAdapter(entries,engineVersion,newsEntries={},wiki
     if(active())restoreDOM();
     dictionary.clear();for(const [key,value] of Object.entries(nextEntries))dictionary.set(key,value);
     newsDictionary.clear();for(const [key,value] of Object.entries(nextNews))newsDictionary.set(key,value);
-    wikiTranslate=nextWikiTranslate;translateGearName=nextGearTranslate;
+    wikiTranslate=nextWikiTranslate;translateGearName=nextGearTranslate;translatePetText=createPetTextTranslator(nextNames,nextEntries);
     if(active())walk(document);
   };
 }
