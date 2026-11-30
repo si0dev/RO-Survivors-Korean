@@ -76,37 +76,11 @@ jobs:
           console.log('Resources fetched:',files.length,'errors:',errors.length);
           console.log('JS:',files.filter(f=>/\.m?js$/i.test(new URL(f.url).pathname)).length,'manifest:',files.filter(f=>/\/manifest\.json$/.test(new URL(f.url).pathname)).length);
           if(errors.length || !files.some(f=>/\/build\/main-[^/]+\.js$/.test(new URL(f.url).pathname)) || !files.some(f=>/\/build\/talents-[^/]+\.js$/.test(new URL(f.url).pathname)) || !files.some(f=>/\/manifest\.json$/.test(new URL(f.url).pathname))) throw Error('Incomplete resources');
-          for(const {url,content} of files.filter(f=>/\.m?js$/.test(new URL(f.url).pathname))){
-            for(const m of content.matchAll(/\bes\s*:\s*null\s*,\s*en\s*:\s*null\s*,\s*"zh-TW"\s*:\s*([\w$]+)\s*,\s*"pt-BR"\s*:\s*([\w$]+)\s*,\s*ja\s*:\s*([\w$]+)/g)){
-              console.log('SELECTOR '+JSON.stringify({file:new URL(url).pathname,context:content.slice(m.index-160,m.index+200)}));
-              for(const id of new Set(m.slice(1)))if(id!=='null'){
-                for(const d of [...content.matchAll(new RegExp('(?:\\b(?:const|let|var)\\s+|,)\\s*'+id+'\\s*=','g'))].slice(0,4))console.log('SELECTOR_DEF '+JSON.stringify({id,context:content.slice(d.index,d.index+300)}));
-              }
-            }
-          }
           const snapshot=extractSnapshot(files);
           if(snapshot.newsScanFailed) throw Error('Latest news extraction failed');
           const records=await loadRecords();
           const rows=await worklist(snapshot,records.entries);
-          const {extractInlineTranslations}=await import('./src/core.mjs');
-          const existing=new Set(snapshot.rows.flatMap(r=>[r.key,r.en]));
-          const bySource=new Map();
-          for(const r of Object.values(records.entries)){
-            const values=bySource.get(r.sourceHash)??new Set(); values.add(r.ko);bySource.set(r.sourceHash,values);
-          }
-          const extras=new Map();
-          for(const f of files.filter(f=>/\.m?js$/.test(new URL(f.url).pathname))){
-            const inline=extractInlineTranslations(f.content);
-            console.log('INLINE_FILE '+JSON.stringify({file:new URL(f.url).pathname,count:inline.length}));
-            for(const row of inline){if(existing.has(row.key)&&existing.has(row.en))continue;
-              const r=await identify(row);const match=bySource.get(r.sourceHash);
-              if(!extras.has(r.id))extras.set(r.id,{...r,existing:records.entries[r.id]?.ko??null,known:match?.size===1?[...match][0]:null});
-            }
-          }
-          console.log('INLINE_SUMMARY '+JSON.stringify({new:extras.size,unknown:[...extras.values()].filter(r=>!r.known&&!r.existing).length}));
-          for(const r of [...extras.values()].filter(r=>!r.known&&!r.existing).slice(0,150))console.log('INLINE_PENDING '+JSON.stringify(r));
-
-          console.log('TABLE_COVERAGE '+JSON.stringify({tables:snapshot.tableCount,modules:files.filter(f=>/\.m?js$/.test(new URL(f.url).pathname)).length}));
+          console.log('EXTRACT_COVERAGE '+JSON.stringify({tables:snapshot.tableCount,inline:snapshot.inlineCount,modules:files.filter(f=>/\.m?js$/.test(new URL(f.url).pathname)).length}));
           for(const r of rows.filter(r=>r.status!=='translated'))console.log('MANUAL_PENDING '+JSON.stringify({kind:r.kind,key:r.key,en:r.en,id:r.id,sourceHash:r.sourceHash,status:r.status}));
 
           console.log('SUMMARY '+JSON.stringify({build:snapshot.build,release:snapshot.newsRelease,errors,newsScanFailed:snapshot.newsScanFailed,total:rows.length,missing:rows.filter(r=>r.status==='missing').length,changed:rows.filter(r=>r.status==='changed').length}));
