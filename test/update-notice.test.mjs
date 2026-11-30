@@ -41,3 +41,15 @@ test('install instructions retain two lines outside game and a single line in ga
   assert.equal(game[0].tag,'span');
   assert.equal(game[0].children[1].textContent,'다시 설치');
 });
+
+test('partial translation notice is subtly emphasized without warning color or in-game display',()=>{
+  const missing=patchStatusContent(doc,{hasMissing:true},'1.2.3',false,false,()=>{});
+  assert.equal(missing[1].textContent,stateLabel({hasMissing:true}));
+  assert.equal(missing[1].style.color,'inherit');
+  assert.equal(missing[1].style.fontWeight,'600');
+  assert.equal(missing[0].style.fontWeight,undefined);
+  const failed=patchStatusContent(doc,{hasMissing:true,scanFailed:true},'1.2.3',false,false,()=>{});
+  assert.equal(failed[1].style.color,'var(--ro-ko-warning)');
+  assert.equal(failed[1].style.fontWeight,undefined);
+  assert.deepEqual(patchStatusContent(doc,{hasMissing:true},'1.2.3',true,false,()=>{}),[]);
+});

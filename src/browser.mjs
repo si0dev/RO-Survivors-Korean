@@ -181,7 +181,11 @@ export function patchStatusContent(doc,state,engineVersion,inGame,installRequest
     parts.push(span);
   }
   const label=stateLabel(state);
-  if(!inGame&&label)add(label,state.scanFailed?'var(--ro-ko-warning)':'inherit');
+  if(!inGame&&label){
+    add(label,state.scanFailed?'var(--ro-ko-warning)':'inherit');
+    // Subtle typographic emphasis for informational text only.
+    if(state.hasMissing&&!state.scanFailed)parts.at(-1).style.fontWeight='600';
+  }
   if(state.engineUpdated&&!state.engineUpdateAvailable)add('최신 한국어 패치가 적용되었습니다.','var(--ro-ko-success)');
   if(state.engineUpdateAvailable){
     const {message,link:linkText,suffix}=engineNoticeText(installRequested,inGame);
