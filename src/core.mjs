@@ -128,19 +128,51 @@ export function extractStoryNames(source) {
   return [...names];
 }
 
+// Multilingual object literals and five-language inline calls bypass the
+// central language table. Extract only structurally explicit translations.
+export function extractInlineTranslations(code){
+  const literal=String.raw`("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')`;
+  const rows=[];
+  const objects=new RegExp('\\bes\\s*:\\s*'+literal+'\\s*,\\s*en\\s*:\\s*'+literal,'g');
+  for(const m of code.matchAll(objects)){
+    const key=decodeString(m[1]),en=decodeString(m[2]);
+    if(key.trim()&&en.trim())rows.push({kind:'ui',key,en});
+  }
+  const calls=new RegExp('\\b[\\w$]+\\s*\\(\\s*'+Array(5).fill(literal).join('\\s*,\\s*')+'\\s*\\)','g');
+  for(const m of code.matchAll(calls)){
+    const [key,en,zh,pt,ja]=m.slice(1).map(decodeString);
+    // Recognize the actual five-locale call convention, not arbitrary calls.
+    if(!key.trim()||!en.trim()||!/\p{Script=Han}/u.test(zh)||!/[ぁ-ゖァ-ヺ\p{Script=Han}]/u.test(ja))continue;
+    rows.push({kind:'ui',key,en});
+  }
+  return rows;
+}
+
 export function extractSnapshot(files) {
   const js=files.filter(f=>/\.m?js$/i.test(new URL(f.url).pathname) && typeof f.content==='string');
   const builds=new Set(js.map(f=>f.content.match(/RO Survivors[^*\n]*?Build\s+([0-9a-f]{7,64})\b/i)?.[1]).filter(Boolean));
   if(builds.size!==1) throw Error('Game build absent or inconsistent');
+  const uiByKey=new Map(),names=new Set();
+  let tableCount=0;
   for (const {content:code} of js) {
-    const m=code.match(new RegExp('\\bes\\s*:\\s*null\\s*,\\s*en\\s*:\\s*('+ident+')\\s*,\\s*"zh-TW"\\s*:\\s*('+ident+')\\s*,\\s*"pt-BR"\\s*:\\s*('+ident+')\\s*,\\s*ja\\s*:\\s*('+ident+')'));
-    if (!m) continue;
+    const matches=code.matchAll(new RegExp('\\bes\\s*:\\s*null\\s*,\\s*en\\s*:\\s*('+ident+')\\s*,\\s*"zh-TW"\\s*:\\s*('+ident+')\\s*,\\s*"pt-BR"\\s*:\\s*('+ident+')\\s*,\\s*ja\\s*:\\s*('+ident+')','g'));
+    for(const m of matches){
+    // JH-style fallback tables reuse the actual English map for other
+    // languages; they contribute no independent sources.
+    if(m[1]==='null'){
+      const others=[...new Set(m.slice(2).filter(id=>id!=='null'))];
+      if(others.length===0||others.length===1&&[...code.matchAll(new RegExp('\\bes\\s*:\\s*null\\s*,\\s*en\\s*:\\s*'+escapeRegExp(others[0])+'\\s*,','g'))].length)continue;
+      throw Error('Unresolved fallback language selector');
+    }
+    if(m.slice(1).includes('null'))throw Error('Partial language-table definition: '+m[0]);
+    tableCount++;
     const maps=m.slice(1).map(id=>findMap(code,id));
     const keys=new Set(maps.flatMap(x=>Object.keys(x.map)));
-    const ui=[...keys].sort().map(key=>({kind:'ui',key,en:maps[0].map[key]??null}));
-    // MATK is a literal status label outside the shared language table.
-    if(!keys.has('MATK')&&js.some(({content})=>/\[\s*"MATK"\s*,/.test(content)))ui.push({kind:'ui',key:'MATK',en:'MATK'});
-    const names=new Set();
+    for(const key of keys){
+      const en=maps[0].map[key]??null,old=uiByKey.get(key);
+      if(old!==undefined&&old!==null&&en!==null&&old!==en)throw Error('Conflicting English language-table key: '+key);
+      if(old==null)uiByKey.set(key,en);
+    }
     for(const map of maps){
       const following=code.slice(map.end,map.end+100).match(new RegExp('^\\s*,\\s*'+ident+'\\s*=\\s*\\{'));
       if(!following) throw Error('Adjacent name map not found');
@@ -148,8 +180,14 @@ export function extractSnapshot(files) {
       if(Object.keys(next.map).length<100) throw Error('Unexpected name map size');
       for(const key of Object.keys(next.map)) names.add(key);
     }
-    // These are additional static names, not a complete item/monster inventory.
-    for(const m of code.matchAll(/\b[A-Za-z_$][\w$]*\(\{id:"([^"]+)",name:"([^"]+)"/g)) names.add(m[2]);
+    }
+  }
+  if(!tableCount)throw Error('Unsupported game language-table layout');
+  const keys=new Set(uiByKey.keys());
+  const ui=[...uiByKey].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([key,en])=>({kind:'ui',key,en}));
+  // MATK and additional static names may be in any reachable bundle.
+  if(!keys.has('MATK')&&js.some(({content})=>/\[\s*"MATK"\s*,/.test(content)))ui.push({kind:'ui',key:'MATK',en:'MATK'});
+  for(const {content:code} of js)for(const m of code.matchAll(/\b[A-Za-z_$][\w$]*\(\{id:"([^"]+)",name:"([^"]+)"/g))names.add(m[2]);
     // Stat affixes are literal name suffixes outside the normal language table.
     for(const {content:source} of js){
       for(const match of source.matchAll(/\b(?:str|agi|vit|int|dex|luk)\s*:\s*\{\s*bonus\s*:\s*[\w$]+\s*,\s*suffix\s*:\s*"([^"]+)"/g))names.add(match[1]);
@@ -164,6 +202,15 @@ export function extractSnapshot(files) {
         for(const item of Object.values(section??{})) if(typeof item?.name==='string') names.add(item.name);
       }
     }
+    // Keep each distinct English inline source once. Spanish aliases are
+    // reconstructed from the current game, never saved as a raw source dump.
+    const inline=new Map();
+    for(const {content:code} of js)for(const {key,en} of extractInlineTranslations(code)){
+      if(uiByKey.get(key)===en||key===en&&names.has(key))continue;
+      const row=inline.get(en)??{kind:'inline',key:en,en,aliases:[]};
+      if(key!==en&&!row.aliases.includes(key))row.aliases.push(key);
+      inline.set(en,row);
+    }
     let latestNews=[],newsHistory=[],newsRelease=null,newsScanFailed=false;
     try {
       const releases=readNewsReleases(js);
@@ -172,9 +219,7 @@ export function extractSnapshot(files) {
       const latestKeys=new Set(latestNews.map(row=>row.key));
       newsHistory=[...new Map(releases.slice(1).flatMap(release=>release.rows).filter(row=>!latestKeys.has(row.key)).map(row=>[row.key,row])).values()];
     } catch {newsScanFailed=true;}
-    return {build:[...builds][0],rows:[...ui,...[...names].sort().map(key=>({kind:'name',key,en:key})),...latestNews],newsHistory,newsRelease,newsScanFailed};
-  }
-  throw Error('Unsupported game language-table layout');
+    return {build:[...builds][0],rows:[...ui,...[...names].sort().map(key=>({kind:'name',key,en:key})),...latestNews,...inline.values()],newsHistory,newsRelease,newsScanFailed,tableCount,inlineCount:inline.size};
 }
 export async function sha256(value){
   const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value));
@@ -186,9 +231,26 @@ export async function identify(row) {
   const source=row.en??row.key;
   return {...row,id:await sha256(row.kind+'\0'+row.key),sourceHash:await sha256(source)};
 }
+// Only supplemental inline sources may reuse a unique exact-source
+// approval from another scope. Contextual table IDs retain strict matching.
+export function approvedSourceIndex(records){
+ const index=new Map();
+ for(const r of Object.values(records)){
+  const prev=index.get(r.sourceHash);
+  if(prev===undefined)index.set(r.sourceHash,r);
+  else if(prev!==null&&prev.ko!==r.ko)index.set(r.sourceHash,null);
+ }
+ return index;
+}
+export function resolvedRecord(row,records,index){
+ const direct=records[row.id];
+ if(direct)return direct;
+ return row.kind==='inline'?index.get(row.sourceHash)??undefined:undefined;
+}
 export async function worklist(snapshot, records={}) {
+  const index=approvedSourceIndex(records);
   return Promise.all(snapshot.rows.map(async row=>{
-    const r=await identify(row),old=records[r.id];
+    const r=await identify(row),old=resolvedRecord(r,records,index);
     const status=old?(old.sourceHash===r.sourceHash?'translated':'changed'):'missing';
     const draft=old?.ko??'';
     return {...r,status,ko:draft,approved:status==='translated'};
@@ -196,8 +258,9 @@ export async function worklist(snapshot, records={}) {
 }
 export function compare(rows, records) {
   let missing=0,changed=0;
+  const index=approvedSourceIndex(records);
   for(const row of rows){
-    const entry=records[row.id];
+    const entry=resolvedRecord(row,records,index);
     if(!entry) missing++;
     else if(entry.sourceHash!==row.sourceHash) changed++;
   }
