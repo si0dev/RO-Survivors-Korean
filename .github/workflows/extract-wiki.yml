@@ -80,6 +80,9 @@ jobs:
           if(snapshot.newsScanFailed) throw Error('Latest news extraction failed');
           const records=await loadRecords();
           const rows=await worklist(snapshot,records.entries);
+          console.log('TABLE_COVERAGE '+JSON.stringify({tables:snapshot.tableCount,modules:files.filter(f=>/\.m?js$/.test(new URL(f.url).pathname)).length}));
+          for(const r of rows.filter(r=>r.status!=='translated'))console.log('MANUAL_PENDING '+JSON.stringify({kind:r.kind,key:r.key,en:r.en,id:r.id,sourceHash:r.sourceHash,status:r.status}));
+
           console.log('SUMMARY '+JSON.stringify({build:snapshot.build,release:snapshot.newsRelease,errors,newsScanFailed:snapshot.newsScanFailed,total:rows.length,missing:rows.filter(r=>r.status==='missing').length,changed:rows.filter(r=>r.status==='changed').length}));
           // Verify composed equipment labels against current public resources, without retaining the source.
           const {buildScanDictionary}=await import('./src/browser.mjs');
