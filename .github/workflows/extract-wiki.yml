@@ -86,9 +86,9 @@ jobs:
           const records=await loadRecords();
           const rows=await worklist(snapshot,records.entries);
           // Compare direct translation calls and literal DOM labels with the actual runtime dictionary.
-          const {buildScanDictionary}=await import('./src/browser.mjs');
+          const {buildScanDictionary:diagnosticDictionary}=await import('./src/browser.mjs');
           const {approvedSourceIndex}=await import('./src/core.mjs');
-          const dictionary=buildScanDictionary(await Promise.all(snapshot.rows.map(identify)),await Promise.all(snapshot.newsHistory.map(identify)),records).dictionary;
+          const dictionary=diagnosticDictionary(await Promise.all(snapshot.rows.map(identify)),await Promise.all(snapshot.newsHistory.map(identify)),records).dictionary;
           const index=approvedSourceIndex(records.entries);
           const candidates=new Map();
           const known=new Set(snapshot.rows.flatMap(r=>[r.key,r.en,...(r.aliases??[])]));
