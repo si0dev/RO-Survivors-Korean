@@ -4,6 +4,7 @@ import {pathToFileURL} from 'node:url';
 import {identify,samePlaceholders,placeholders} from '../../src/core.mjs';
 import {loadCatalog,mergeRecords,saveParts} from '../records.mjs';
 import {buildMemory} from './memory.mjs';
+import {untranslatedLatin} from '../translation-quality.mjs';
 const read=async p=>JSON.parse(await readFile(p,'utf8'));
 const write=async(p,v)=>writeFile(p,JSON.stringify(v,null,2)+'\n',{mode:0o600});
 export async function plan(game,wiki,entries,decisions={}){
@@ -23,7 +24,7 @@ export async function plan(game,wiki,entries,decisions={}){
   const id=String(rows.length+1);
   rows.push({id,record:{kind:r.kind,key:r.key,en:r.en,sourceHash:r.sourceHash,id:r.id}});
   const exact=memory.lookup(source);
-  if(exact!==null&&samePlaceholders(source,exact)){
+  if(exact!==null&&samePlaceholders(source,exact)&&!untranslatedLatin(exact).length){
    reused.push({id,ko:exact,status:'APPROVED_MEMORY'});
   }else if(source==='1M'){
    deferred.push({id,status:'NUMERIC_SHORTHAND'});
@@ -47,6 +48,10 @@ export async function assemble(plan,verified){
   if(!r)throw Error('UNKNOWN_RESULT');
   if(['APPROVED_MEMORY','MODEL_VERIFIED'].includes(result.status)){
    if(typeof result.ko!=='string'||!result.ko.trim()||!samePlaceholders(r.en??r.key,result.ko))throw Error('INVALID_CANDIDATE');
+   if(untranslatedLatin(result.ko).length){
+    unresolved.push({id:r.id,sourceHash:r.sourceHash,reason:'UNTRANSLATED_LATIN'});
+    continue;
+   }
    approved.push({...r,ko:result.ko,approved:true,origin:result.status});
   }else unresolved.push({id:r.id,sourceHash:r.sourceHash,reason:result.status});
  }
@@ -58,7 +63,7 @@ async function apply(work){
  const approved=[];
  for(const row of work.rows){
   const r=await identify(row);
-  if(r.id!==row.id||r.sourceHash!==row.sourceHash||row.approved!==true||!samePlaceholders(r.en??r.key,r.ko))throw Error('INVALID_APPROVED_ROW');
+  if(r.id!==row.id||r.sourceHash!==row.sourceHash||row.approved!==true||!samePlaceholders(r.en??r.key,r.ko)||untranslatedLatin(r.ko).length)throw Error('INVALID_APPROVED_ROW');
   const existing=base.entries[r.id]??extra.entries[r.id];
   if(existing?.sourceHash===r.sourceHash)continue;
   const record={...existing,sourceHash:r.sourceHash,ko:r.ko,placeholders:placeholders(r.en??r.key)};
