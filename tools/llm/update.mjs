@@ -92,7 +92,7 @@ export async function assemble(plan,verified){
  }
  return {build:plan.build,rows:approved,unresolved};
 }
-export async function reconcile(work,game,wiki,entries){
+export async function reconcile(work,game,wiki,entries,{publishedEntries,retired={}}={}){
  if(!game.build||game.build!==wiki.build)throw Error('CURRENT_SOURCE_BUILD_MISMATCH');
  const sources=new Map();
  for(const row of [...game.rows,...wiki.rows]){
@@ -101,12 +101,14 @@ export async function reconcile(work,game,wiki,entries){
   if(previous&&previous.sourceHash!==current.sourceHash)throw Error('CURRENT_SOURCE_CONFLICT');
   sources.set(current.id,current);
  }
- const rows=[],skipped=[];
+ const rows=[],skipped=[],publishedIndex=approvedSourceIndex(publishedEntries??{}),publishedWiki=wikiTranslationLookup({entries:publishedEntries??{}});
  for(const row of work.rows){
   const source=sources.get(row.id),existing=entries[row.id];
   let reason=null;
   if(!source)reason='SOURCE_REMOVED';
   else if(source.sourceHash!==row.sourceHash)reason='SOURCE_CHANGED';
+  else if(retired[row.id]===row.sourceHash)reason='RETIRED_SOURCE';
+  else if((row.kind==='wiki'?publishedWiki[row.sourceHash]!==undefined:resolvedRecord(row,publishedEntries??{},publishedIndex)?.sourceHash===row.sourceHash))reason='ALREADY_PUBLISHED';
   else if(row.baseline===undefined&&existing)reason='EXISTING_TRANSLATION';
   else if(row.baseline===null&&existing)reason='TRANSLATION_ADDED';
   else if(row.baseline!==null&&row.baseline!==undefined&&!existing)reason='TRANSLATION_DELETED';
@@ -161,7 +163,9 @@ async function main(){
   let work=await assemble(p,verified);
   if(mode==='apply-current'){
    const catalog=await loadCatalog(),entries=mergeRecords(catalog.base,catalog.extra).entries;
-   work=await reconcile(work,await read(join(dir,'current-game.json')),await read(join(dir,'current-wiki.json')),entries);
+   const publishedEntries=publishedDir?(await validatePublication({raw:await readFile(join(publishedDir,'ko.json'),'utf8'),manifest:await read(join(publishedDir,'manifest.json'))})).entries:undefined;
+   const {retired={}}=await read('translations/catalog.json');
+   work=await reconcile(work,await read(join(dir,'current-game.json')),await read(join(dir,'current-wiki.json')),entries,{publishedEntries,retired});
   }
   const count=await apply(work);
   await write(join(dir,'summary.json'),{build:work.build,candidates:count,memory:p.reused.length,model:work.rows.filter(r=>r.origin==='MODEL_VERIFIED').length,skipped:work.skipped??[],unresolved:work.unresolved});
