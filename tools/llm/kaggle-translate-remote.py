@@ -129,8 +129,8 @@ def run_translation_benchmark():
                     vs=[reviewer.submit(verify_after,f) for f in cs]
                     for i,f in enumerate(vs,1):
                         result["rows"].append(f.result())
-                        if i%20==0 or i==len(rows):emit(translation_progress=i,total=len(rows))
-                        if i%20==0 and i<len(rows):
+                        if i%EXPECTED_CHECKPOINT_INTERVAL==0 or i==len(rows):emit(translation_progress=i,total=len(rows))
+                        if i%EXPECTED_CHECKPOINT_INTERVAL==0 and i<len(rows):
                             yield {**result,"rows":list(result["rows"]),"verified":sum(r["selection"]["status"]=="MODEL_VERIFIED" for r in result["rows"]),"complete":False}
                 result["inference_wall_seconds"]=round(time.monotonic()-inference_start,3)
                 result["after_inference_snapshot"]=gpu_stats()

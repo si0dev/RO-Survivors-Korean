@@ -1,6 +1,10 @@
 name: Kaggle primary translation worker
 on:
   workflow_call:
+    inputs:
+      smoke_interrupt:
+        type: boolean
+        default: false
     secrets:
       KAGGLE:
         required: true
@@ -21,6 +25,7 @@ jobs:
     outputs:
       availability: ${{ steps.finalize.outputs.availability }}
     env:
+      RO_KAGGLE_SMOKE_INTERRUPT: ${{ inputs.smoke_interrupt && github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'verify-provider-handoff' && github.actor == github.repository_owner && github.event.pull_request.head.repo.full_name == github.repository && '1' || '0' }}
       RO_KAGGLE_CACHE_REFS: '{"index":"ro-model-cache-index-7632129987aeab51","correct":"ro-model-cache-correct-7ec57c284e754dc5","verify":"ro-model-cache-verify-8b476883362d33e5","engine":"ro-model-cache-engine-3922428256e12f1f"}'
     steps:
       - uses: actions/checkout@v5

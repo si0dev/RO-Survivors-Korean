@@ -149,6 +149,12 @@ def verify_production(report,expected,rows,run_id):
     log("KAGGLE_PRODUCTION_RESULT",{k:report[k] for k in ("input_count","verified","complete","elapsed_seconds","stage_metrics","status_counts","stage_overlap_seconds") if k in report})
 class RecoverableInterruption(RuntimeError):pass
 
+def smoke_interrupt():
+    enabled=os.environ.get('RO_KAGGLE_SMOKE_INTERRUPT')=='1'
+    if enabled:
+        assert os.environ.get('GITHUB_EVENT_NAME')=='pull_request' and os.environ.get('GITHUB_REF','').startswith('refs/pull/'), 'SMOKE_RESTRICTED_TO_PR'
+    return enabled
+
 def execute(response,code,expected,rows,run_id):
     from jupyter_kernel_client import KernelClient
     from websocket import WebSocketConnectionClosedException,WebSocketTimeoutException
@@ -169,6 +175,9 @@ def execute(response,code,expected,rows,run_id):
             try:
                 remaining=int(deadline-time.monotonic())
                 if remaining<=0:raise TimeoutError("KAGGLE_DEADLINE")
+                if smoke_interrupt() and previous:
+                    log("SYNTHETIC_CHECKPOINT_INTERRUPTION",True)
+                    raise ConnectionError("synthetic checkpoint interruption")
                 result=k.execute(command,timeout=remaining,stop_on_error=True)
             except (ConnectionError,TimeoutError,WebSocketConnectionClosedException,WebSocketTimeoutException):
                 if output_path.exists():
@@ -208,6 +217,9 @@ def main():
         if quota(api)["remaining"]<1800:
             log("KAGGLE_FALLBACK","insufficient GPU time");outcome("retry");return
         rows=pending()
+        smoke=smoke_interrupt()
+        if smoke:
+            assert len(rows)==2 and [r["source"] for r in rows]==["Deals 120% ATK damage.","Restores 10 HP."],"SMOKE_INPUT_MISMATCH"
         req=ApiGetKernelRequest();req.user_name=owner;req.kernel_slug="ro-survivors-korean"
         d=client.kernels.kernels_api_client.get_kernel(req)
         assert d.metadata.ref==ref and d.metadata.is_private and d.metadata.enable_gpu and not d.metadata.enable_tpu,"PRIVATE_GPU_NOTEBOOK_NOT_CONFIRMED"
@@ -220,7 +232,7 @@ def main():
         modules={name:(ROOT/name).read_text() for name in ("pipeline.py","colab-translate.py","colab-review.py","approved-terms.json")}
         bootstrap="import pathlib,sys,tempfile\np=pathlib.Path(tempfile.mkdtemp(prefix='ro-production-code-'))\n"
         bootstrap+="for name,source in "+repr(modules)+".items():\n    (p/name).write_text(source)\nsys.path.insert(0,str(p))\n"
-        code=bootstrap+"EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\nEXPECTED_ROWS="+repr(rows)+"\n"+(ROOT/"kaggle-model.py").read_text()+"\n"+(ROOT/"kaggle-translate-remote.py").read_text()
+        code=bootstrap+"EXPECTED_CHECKPOINT_INTERVAL="+str(1 if smoke else 20)+"\nEXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\nEXPECTED_ROWS="+repr(rows)+"\n"+(ROOT/"kaggle-model.py").read_text()+"\n"+(ROOT/"kaggle-translate-remote.py").read_text()
         compile(code,"production-kaggle","exec")
         for attempt in (1,2,3):
             assert clear(api),"ACCOUNT_NOT_IDLE"
