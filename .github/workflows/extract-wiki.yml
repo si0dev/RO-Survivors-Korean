@@ -36,7 +36,8 @@ permissions:
   contents: read
 jobs:
   manual-source-beta091:
-    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Manual extraction: Beta 0.9.1')
+    if: >-
+      github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Manual extraction: Beta 0.9.1')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -200,7 +201,8 @@ jobs:
           node tools/llm/extract-update.mjs "$p"
           node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log("PRODUCTION_PENDING="+d.rows.length)' "$p"
   extract-wiki:
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'wiki') || (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Manual extraction: Beta 0.9.1')) }}
+    if: >-
+      ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'wiki') || (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Manual extraction: Beta 0.9.1')) }}
     concurrency:
       group: ${{ format('wiki-{0}', github.ref) }}
       cancel-in-progress: true
