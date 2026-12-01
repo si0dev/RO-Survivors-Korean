@@ -6,8 +6,6 @@ on:
         required: true
       DRIVE:
         required: true
-      DISCORD_WEBHOOK_URL:
-        required: false
     outputs:
       availability:
         value: ${{ jobs.worker.outputs.availability }}
@@ -118,11 +116,5 @@ jobs:
             echo "Unexpected Kaggle outcome without verified results."
             exit 1
           fi
-      - name: Notify verified translation results
-        if: steps.finalize.outcome == 'success' && steps.finalize.outputs.availability == 'allocated'
-        continue-on-error: true
-        env:
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-        run: python tools/llm/discord-notify.py review "$RO_KAGGLE_LLM_DIR/notification-counts.json"
       - if: always()
         run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RO_KAGGLE_LLM_DIR"
