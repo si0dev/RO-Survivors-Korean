@@ -37,7 +37,7 @@ class SupervisorTest(unittest.TestCase):
             if stage=="verify":return decision("accept","index")
             return "20% ATK 피해를 줍니다."
         waves=list(supervisor.rounds([row(1)],call))
-        self.assertEqual(len(waves),2)
+        self.assertEqual(len(waves),3)
         self.assertFalse(any(w["new"] for w in waves))
         self.assertEqual(waves[-1]["selected"][0]["status"],"REVIEW_REQUIRED")
     def test_placeholders_terms_and_schema(self):
@@ -111,6 +111,45 @@ class SupervisorTest(unittest.TestCase):
         waves=list(supervisor.rounds([row(1,"Restores {amount} HP.")],call))
         self.assertEqual(waves[0]["retry"],1)
         self.assertEqual(len(waves[-1]["new"]),1)
+
+    def test_repeated_valid_repair_instruction_switches_translator(self):
+        calls=[]
+        def call(stage,p):
+            calls.append(stage)
+            if stage=="verify":
+                if p["candidates"]["index"]=="{amount} HP를 회복합니다.":
+                    return decision("accept","index")
+                return decision("retry","correct","omission","Restore the missing variable.")
+            if stage=="index" and p["feedback"]:
+                self.assertEqual(p["feedback"]["model"],"index")
+                self.assertIn("{amount}",p["feedback"]["instruction"])
+                return "{amount} HP를 회복합니다."
+            return "HP를 회복합니다."
+        waves=list(supervisor.rounds([row(1,"Restores {amount} HP.")],call))
+        self.assertEqual(calls,["index","correct","verify","correct","verify","index","verify"])
+        self.assertEqual(waves[-1]["new"][0]["status"],"MODEL_VERIFIED")
+
+    def test_changed_reason_does_not_repeat_unchanged_translation(self):
+        calls=[]
+        def call(stage,p):
+            calls.append(stage)
+            if stage=="verify":
+                reason="omission" if not p["feedback"] else "meaning"
+                return decision("retry","correct",reason,"Repair the missing meaning.")
+            return "HP를 회복합니다."
+        waves=list(supervisor.rounds([row(1,"Restores {amount} HP.")],call))
+        self.assertEqual(calls,["index","correct","verify","correct","verify","index","verify"])
+        self.assertEqual(waves[-1]["retry"],0)
+        self.assertFalse(any(w["new"] for w in waves))
+
+    def test_semantic_hold_is_not_overridden(self):
+        calls=[]
+        def call(stage,p):
+            calls.append(stage)
+            return decision("hold","none","uncertain") if stage=="verify" else "20% ATK 피해를 줍니다."
+        waves=list(supervisor.rounds([row(1)],call))
+        self.assertEqual(calls,["index","correct","verify"])
+        self.assertFalse(waves[0]["new"])
 
     def test_empty_and_retry_limit(self):
         self.assertEqual(list(supervisor.rounds([],lambda *args: self.fail()))[0]["selected"],[])

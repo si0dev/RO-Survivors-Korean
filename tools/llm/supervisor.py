@@ -23,24 +23,11 @@ def checked_decision(raw, candidates):
         return obj
     raise ValueError("SUPERVISOR_SCHEMA")
 
-def integrity_decision(source, candidates, checks, seen):
-    """Choose an actionable repair when no objectively valid draft exists.
-    The supervisor still has to approve the repaired candidate.
-    """
-    if any(all(c.values()) for c in checks.values()):
-        return None
-    structural = {"numbers", "placeholders", "abbreviations", "duration_semantics", "unsupported_effect"}
-    options = []
-    for model in MODELS:
-        failed = sorted(k for k,v in checks[model].items() if not v)
-        signature = (tuple(sorted(candidates.items())), model, "integrity")
-        if signature in seen:
-            continue
-        preferred = "index" if structural.intersection(failed) else "correct"
-        options.append((len(failed), model != preferred, model, failed))
-    if not options:
-        return None
-    _, _, model, failed = min(options)
+def retry_signature(candidates, model, reason):
+    # A different error label is not progress if drafts and translator are unchanged.
+    return (tuple(sorted(candidates.items())), model, "translate" if model in MODELS else reason)
+
+def integrity_guidance(source, failed):
     guidance = ["Translate again from the original source, not from the erroneous draft.",
                 "Repair objective checks: " + ", ".join(failed) + "."]
     if "numbers" in failed:
@@ -52,8 +39,50 @@ def integrity_decision(source, candidates, checks, seen):
     if "abbreviations" in failed:
         guidance.append("Preserve source abbreviations verbatim: " +
                         ", ".join(re.findall(pipeline.contract.ABBREVIATIONS, source)) + ".")
+    return " ".join(guidance)[:600]
+
+def integrity_decision(source, candidates, checks, seen):
+    """Choose an actionable repair when no objectively valid draft exists.
+    The supervisor still has to approve the repaired candidate.
+    """
+    if any(all(c.values()) for c in checks.values()):
+        return None
+    structural = {"numbers", "placeholders", "abbreviations", "duration_semantics", "unsupported_effect"}
+    options = []
+    for model in MODELS:
+        failed = sorted(k for k,v in checks[model].items() if not v)
+        signature = retry_signature(candidates, model, "integrity")
+        if signature in seen:
+            continue
+        preferred = "index" if structural.intersection(failed) else "correct"
+        options.append((len(failed), model != preferred, model, failed))
+    if not options:
+        return None
+    _, _, model, failed = min(options)
     return {"action":"retry","model":model,"reason":"integrity",
-            "instruction":" ".join(guidance)[:600]}
+            "instruction":integrity_guidance(source, failed)}
+
+def route_retry(decision, source, candidates, checks, seen):
+    """Keep the supervisor's requested repair unless that work already stalled."""
+    if decision["action"] != "retry":
+        return decision
+    model, reason = decision["model"], decision["reason"]
+    if retry_signature(candidates, model, reason) in seen:
+        if model not in MODELS:
+            return decision
+        alternate = next(m for m in MODELS if m != model)
+        if retry_signature(candidates, alternate, reason) in seen:
+            return decision
+        decision = {**decision, "model":alternate,
+                    "instruction":"Previous translator made no progress. Independently translate from the source. " + decision["instruction"]}
+        model = alternate
+    if model in MODELS:
+        failed = sorted(k for k,v in checks[model].items() if not v)
+        if failed:
+            decision = {**decision,"instruction":(integrity_guidance(source, failed)+" Supervisor feedback: "+decision["instruction"])[:600]}
+        else:
+            decision = {**decision,"instruction":decision["instruction"][:600]}
+    return decision
 
 def model_call(stage, payload, bases):
     source = payload["source"]
@@ -158,10 +187,11 @@ def rounds(rows, call, emit=lambda **kwargs: None, max_retries=MAX_RETRIES):
                     continue
                 decision = {"action":"retry","model":chosen,"reason":"integrity",
                             "instruction":"Repair objective checks: "+", ".join(k for k,v in checks[chosen].items() if not v)}
+            decision = route_retry(decision, row["source"], candidates, checks, s["seen"])
             failures[decision["reason"]] += 1
             emit(id=ident,round=wave,reason=decision["reason"],target=decision["model"],action=decision["action"])
             # Repeated identical candidate/error state is not useful, even if wording changes.
-            signature = (tuple(sorted(candidates.items())),decision["model"],decision["reason"])
+            signature = retry_signature(candidates, decision["model"], decision["reason"])
             if decision["action"] == "retry" and signature not in s["seen"] and wave < max_retries:
                 s["seen"].add(signature)
                 s["target"],s["feedback"] = decision["model"],decision
