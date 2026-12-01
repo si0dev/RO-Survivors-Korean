@@ -56,3 +56,15 @@ test('production plan honors a configured per-run model translation limit',async
  assert.equal(p.deferred.length,1);
  assert.equal(p.deferred[0].status,'REVIEW_REQUIRED');
 });
+
+test('default batch size remains 200 and a larger configured batch is honored',async()=>{
+ const rows=await Promise.all(Array.from({length:201},(_,i)=>identify({kind:'ui',key:'batch-'+i,en:'Skill '+i})));
+ const game={build:'one',rows},wiki={build:'one',rows:[]};
+ const standard=await plan(game,wiki,{});
+ assert.equal(standard.pending.length,200);
+ assert.equal(standard.deferred.length,1);
+ const larger=await plan(game,wiki,{},{},{limit:201});
+ assert.equal(larger.pending.length,201);
+ assert.equal(larger.deferred.length,0);
+ for(const limit of [0,-1,1.5,NaN,Infinity])await assert.rejects(plan(game,wiki,{},{},{limit}),/INVALID_TRANSLATION_LIMIT/);
+});
