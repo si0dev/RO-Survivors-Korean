@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {wikiRuntimeKey} from '../tools/wiki-verification-key.mjs';
+import {wikiRuntimeKey,wikiRecordKey} from '../tools/wiki-verification-key.mjs';
 const [browser,session,pkg,workflow]=await Promise.all(['src/browser.mjs','src/session.mjs','package.json','.github/workflows/extract-wiki.yml'].map(path=>readFile(new URL('../'+path,import.meta.url),'utf8')));
 const key=wikiRuntimeKey(browser,session,pkg);
 test('UI position, status text and engine version do not invalidate wiki cache',()=>{
@@ -44,4 +44,11 @@ test('automatic translation owns the sole daily scan and never chains after PR m
   assert.equal([...inventory.matchAll(/node tools\/extract-wiki\.mjs --output/g)].length,1);
   assert.match(finalizer,/node tools\/extract-wiki\.mjs --verify/);
   assert.doesNotMatch(auto,/^\s+fi\s+':\(exclude\)/m);
+});
+
+test('wiki verification depends on the runtime pack rather than management-only state',()=>{
+ const pack={schema:1,version:'1.0.0',gameBuild:'old',entries:{abc:{sourceHash:'old',ko:'피해'}}};
+ assert.equal(wikiRecordKey(pack),wikiRecordKey({...pack,version:'1.0.1',reviewHolds:{abc:{attempts:['1']}}}));
+ assert.notEqual(wikiRecordKey(pack),wikiRecordKey({...pack,entries:{abc:{sourceHash:'old',ko:'피해량'}}}));
+ assert.notEqual(wikiRecordKey(pack),wikiRecordKey({...pack,gameBuild:'new'}));
 });
