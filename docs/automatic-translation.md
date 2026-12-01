@@ -21,7 +21,9 @@ Colab. The smoke run never integrates or publishes translation data.
   Results not received before a failure are not assumed to be verified.
 - The common final quality gate is shared by manual imports and automatic
   imports, including approved terminology, foreign text, placeholders and
-  numeric checks. Model approval is not human approval.
+  numeric checks. Explicit glossary entries are mandatory for both environments
+  and manual imports. Translation-memory vocabulary is advisory; it cannot
+  override an approved term or introduce an exception. Model approval is not human approval.
 - The default model processing limit is 200, configurable with the positive
   integer repository variable `RO_TRANSLATION_LIMIT`. Invalid values fail
   planning. Unsupported or rejected records remain pending.

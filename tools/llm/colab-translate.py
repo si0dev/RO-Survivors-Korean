@@ -29,12 +29,8 @@ def required_terms(source):
         found[key]=glossary[key]
     return found
 def merge_terms(source,hints=None):
-    terms=required_terms(source)
-    hints=hints or {}
-    for key in list(terms):
-        if any(key.casefold() != phrase.casefold() and key.casefold() in phrase.casefold() for phrase in hints):
-            del terms[key]
-    return {**{k:v for k,v in hints.items() if k.casefold() not in {t.casefold() for t in terms}},**terms}
+    # Inferred memory is context, never an approval or exception.
+    return required_terms(source)
 
 ABBREVIATIONS=r"(?<![A-Za-z0-9_])(?:ATK|MATK|HP|SP|DEF|MDEF|STR|AGI|VIT|INT|DEX|LUK)(?![A-Za-z0-9_])"
 NUMERIC=r"[+-]?\d+(?:\.\d+)?%?"

@@ -102,11 +102,11 @@ export async function plan(game,wiki,entries,decisions={},{limit=200,publishedEn
    deferred.push({id,status:'RETIRED_SOURCE'});
   }else if(publishedEntries!==undefined&&released(r)!==null){
    deferred.push({id,status:'DEPLOYED_SOURCE_CONFLICT'});
-  }else if((retainedById.get(r.id)??[]).some(candidate=>candidate.sourceHash===r.sourceHash&&JSON.stringify(candidate.baseline)===JSON.stringify(baseline)&&candidate.status!=='REVIEW_REQUIRED'&&!translationIssue(source,candidate.ko,memory.terms(source)))){
+  }else if((retainedById.get(r.id)??[]).some(candidate=>candidate.sourceHash===r.sourceHash&&JSON.stringify(candidate.baseline)===JSON.stringify(baseline)&&candidate.status!=='REVIEW_REQUIRED'&&!translationIssue(source,candidate.ko))){
    deferred.push({id,status:'VERIFIED_AWAITING_FINALIZATION'});
   }else if((retainedById.get(r.id)??[]).some(candidate=>candidate.sourceHash===r.sourceHash&&JSON.stringify(candidate.baseline)===JSON.stringify(baseline)&&candidate.status==='REVIEW_REQUIRED')){
    deferred.push({id,status:'REVIEW_AWAITING_FINALIZATION'});
-  }else if(exact!==null&&!translationIssue(source,exact,memory.terms(source))){
+  }else if(exact!==null&&!translationIssue(source,exact)){
    reused.push({id,ko:exact,status:'APPROVED_MEMORY'});
   }else if(source==='1M'){
    deferred.push({id,status:'NUMERIC_SHORTHAND'});
@@ -116,7 +116,9 @@ export async function plan(game,wiki,entries,decisions={},{limit=200,publishedEn
    deferred.push({id,status:'BATCH_LIMIT'});
   }else{
    const context=r.kind==='wiki'?'wiki visible text':r.kind==='news'?'game patch notes':r.kind==='name'?'game item, monster or skill name':'game/talent language table';
-   pending.push({id,source,context,terms:memory.terms(source)});
+   const hints=memory.hints(source);
+   const advisory=Object.keys(hints).length?'\nContextual vocabulary (suggestions only; use only when meaning matches): '+JSON.stringify(hints):'';
+   pending.push({id,source,context:context+advisory,terms:memory.terms(source)});
   }
  }
  return {build:game.build,rows,pending,reused,deferred,deployment,diagnostics,attempt,needsFinalization:pending.length>0||reused.length>0||publicationRequired};
@@ -128,13 +130,13 @@ export async function assemble(plan,verified){
  const missing=plan.pending.filter(r=>!received.has(r.id)).map(r=>({id:r.id,status:'MODEL_INCOMPLETE'}));
  const all=[...plan.reused,...verified,...missing,...plan.deferred];
  if(all.length!==plan.rows.length||new Set(all.map(r=>r.id)).size!==all.length)throw Error('ROUTING_INCOMPLETE');
- const byId=new Map(plan.rows.map(r=>[r.id,r.record])),modelTerms=new Map(plan.pending.map(r=>[r.id,r.terms])),approved=[],unresolved=[],failures=[];
+ const byId=new Map(plan.rows.map(r=>[r.id,r.record])),approved=[],unresolved=[],failures=[];
  for(const result of all){
   const r=byId.get(result.id);
   if(!r)throw Error('UNKNOWN_RESULT');
   if(['APPROVED_MEMORY','MODEL_VERIFIED'].includes(result.status)){
    if(typeof result.ko!=='string'||!result.ko.trim())throw Error('INVALID_CANDIDATE');
-   const issue=translationIssue(r.en??r.key,result.ko,modelTerms.get(result.id));
+   const issue=translationIssue(r.en??r.key,result.ko);
    if(issue){
     unresolved.push({id:r.id,sourceHash:r.sourceHash,reason:issue});
     if(result.status==='MODEL_VERIFIED')failures.push({...r,reason:issue});
@@ -157,7 +159,7 @@ export async function reconcile(work,game,wiki,entries,{publishedEntries,retired
   if(previous&&previous.sourceHash!==current.sourceHash)throw Error('CURRENT_SOURCE_CONFLICT');
   sources.set(current.id,current);
  }
- const memory=buildMemory(entries,decisions),rows=[],skipped=[],failures=[],publishedIndex=approvedSourceIndex(publishedEntries??{}),publishedWiki=wikiTranslationLookup({entries:publishedEntries??{}});
+ const rows=[],skipped=[],failures=[],publishedIndex=approvedSourceIndex(publishedEntries??{}),publishedWiki=wikiTranslationLookup({entries:publishedEntries??{}});
  function conflict(row){
   const source=sources.get(row.id),existing=entries[row.id];
   let reason=null;
@@ -175,7 +177,7 @@ export async function reconcile(work,game,wiki,entries,{publishedEntries,retired
   const reason=conflict(row);
   if(reason)skipped.push({id:row.id,sourceHash:row.sourceHash,reason});
   else{
-   const issue=translationIssue(row.en??row.key,row.ko,memory.terms(row.en??row.key));
+   const issue=translationIssue(row.en??row.key,row.ko);
    if(issue){
     skipped.push({id:row.id,sourceHash:row.sourceHash,reason:issue});
     if(row.origin==='MODEL_VERIFIED')failures.push({...row,reason:issue});
@@ -188,11 +190,10 @@ export async function reconcile(work,game,wiki,entries,{publishedEntries,retired
 export async function apply(work){
  const catalog=await loadCatalog(),{base,extra}=catalog;
  const prev=await read('translations/catalog.json');
- const memory=buildMemory(mergeRecords(base,extra).entries,catalog.decisions);
  const approved=[];
  for(const row of work.rows){
   const r=await identify(row);
-  if(r.id!==row.id||r.sourceHash!==row.sourceHash||row.approved!==true||translationIssue(r.en??r.key,r.ko,memory.terms(r.en??r.key)))throw Error('INVALID_APPROVED_ROW');
+  if(r.id!==row.id||r.sourceHash!==row.sourceHash||row.approved!==true||translationIssue(r.en??r.key,r.ko))throw Error('INVALID_APPROVED_ROW');
   const existing=base.entries[r.id]??extra.entries[r.id];
   if(existing?.sourceHash===r.sourceHash)continue;
   const record={...existing,sourceHash:r.sourceHash,ko:r.ko,placeholders:placeholders(r.en??r.key)};

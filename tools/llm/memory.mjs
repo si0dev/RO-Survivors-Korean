@@ -37,7 +37,7 @@ export function buildMemory(entries,decisions={}){
   const h=hash(source),label=unique(stableLabels,h);
   return label!==null&&unique(exact,h)===label?label:null;
  }
- function terms(source){
+ function hints(source){
   const result={},ranges=[];
   for(const term of [...candidates].sort((a,b)=>b.length-a.length)){
    const pattern=new RegExp('(?<![A-Za-z0-9_])'+escape(term)+'(?![A-Za-z0-9_])','gi');
@@ -53,7 +53,8 @@ export function buildMemory(entries,decisions={}){
     if(values.size===1)result[match[0]]=[...values][0];
    }
   }
-  return requiredTerms(source,result);
+  const mandatory=requiredTerms(source);
+  return Object.fromEntries(Object.entries(result).filter(([key])=>!Object.keys(mandatory).some(term=>term.toLowerCase()===key.toLowerCase())));
  }
- return {lookup,lookupReusable,terms};
+ return {lookup,lookupReusable,terms:requiredTerms,hints};
 }
