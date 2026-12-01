@@ -150,9 +150,11 @@ async function main(){
  const [mode,dir,llmdir,publishedDir]=process.argv.slice(2);
  if(mode==='plan'){
   const catalog=await loadCatalog(),entries=mergeRecords(catalog.base,catalog.extra).entries;
-  const publishedEntries=publishedDir?(await validatePublication({raw:await readFile(join(publishedDir,'ko.json'),'utf8'),manifest:await read(join(publishedDir,'manifest.json'))})).entries:undefined;
+  const published=publishedDir?await validatePublication({raw:await readFile(join(publishedDir,'ko.json'),'utf8'),manifest:await read(join(publishedDir,'manifest.json'))}):undefined;
+  const publishedEntries=published?.entries;
   const {retired={}}=await read('translations/catalog.json');
   const p=await plan(await read(join(dir,'game.json')),await read(join(dir,'wiki.json')),entries,catalog.decisions,{limit:Number(process.env.RO_TRANSLATION_LIMIT??'200'),publishedEntries,retired});
+  p.publishedBuild=published?.gameBuild??null;
   await mkdir(llmdir,{recursive:true,mode:0o700});
   await write(join(dir,'plan.json'),p);
   await write(join(llmdir,'pending.json'),p.pending);
