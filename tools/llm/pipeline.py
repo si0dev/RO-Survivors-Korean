@@ -320,6 +320,10 @@ def run(tmp,session,stage):
         else:
             output.append(choose(row,result) if result else {"id":row["id"],"ko":"","status":"REVIEW_REQUIRED"})
     write(tmp/{"index":"indexed.json","correct":"corrected.json","verify":"verified.json"}[stage],output)
+    if stage=="verify" and not audit:
+        original=sum(choose(row,{**results[row["id"]],"corrected":"REJECT"})["status"]=="MODEL_VERIFIED" for row in rows if row["id"] in results)
+        verified=sum(r["status"]=="MODEL_VERIFIED" for r in output)
+        write(tmp/"notification-counts.json",{"original":original,"recovered":verified-original,"verified":verified,"total":len(rows)})
     if audit: write(tmp/"audit-review.json",results)
 
 if __name__=="__main__":

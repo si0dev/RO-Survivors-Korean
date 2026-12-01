@@ -61,6 +61,7 @@ jobs:
           node-version: '22'
       - run: npm run build
       - name: Publish verified translation data and engine
+        id: publish
         shell: bash
         run: |
           set -euo pipefail
@@ -110,6 +111,10 @@ jobs:
             echo "Translation and engine unchanged; no publication."
             exit 0
           fi
+          translation_changed=false
+          if ! git diff --cached --quiet -- ko.json; then
+            translation_changed=true
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "Publish Korean patch updates"
@@ -119,3 +124,12 @@ jobs:
             exit 0
           fi
           git push origin HEAD:refs/heads/translation-data
+          echo "translation_changed=$translation_changed" >> "$GITHUB_OUTPUT"
+      - name: Notify completed translation publication
+        if: steps.publish.outputs.translation_changed == 'true'
+        continue-on-error: true
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          git show "$GITHUB_SHA:tools/llm/discord-notify.py" > "$RUNNER_TEMP/discord-notify.py"
+          python3 "$RUNNER_TEMP/discord-notify.py" publication
