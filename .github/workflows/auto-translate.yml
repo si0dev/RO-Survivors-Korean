@@ -311,7 +311,11 @@ jobs:
           mkdir -p "$UPDATE_DIR" "$LLM_DIR"
           node tools/llm/extract-update.mjs "$UPDATE_DIR/game.json"
           node tools/extract-wiki.mjs --output "$UPDATE_DIR/wiki.json"
-          node tools/llm/update.mjs plan "$UPDATE_DIR" "$LLM_DIR"
+          mkdir -p "$UPDATE_DIR/published"
+          git fetch --no-tags --depth=1 origin refs/heads/translation-data
+          git show FETCH_HEAD:ko.json > "$UPDATE_DIR/published/ko.json"
+          git show FETCH_HEAD:manifest.json > "$UPDATE_DIR/published/manifest.json"
+          node tools/llm/update.mjs plan "$UPDATE_DIR" "$LLM_DIR" "$UPDATE_DIR/published"
           pending=$(node -p 'require(process.env.LLM_DIR+"/pending.json").length')
           echo "pending=$pending" >> "$GITHUB_OUTPUT"
           echo "Translation candidates requiring model processing: $pending"
