@@ -48,3 +48,11 @@ test('recovery authenticates the original run and reseals for the new run',async
   assert.deepEqual(JSON.parse(await readFile(join(llm,'verified.json'),'utf8')),verified);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test('production plan honors a configured per-run model translation limit',async()=>{
+ const rows=await Promise.all(['First skill','Second skill','Third skill'].map((en,i)=>identify({kind:'ui',key:'limit-'+i,en})));
+ const p=await plan({build:'one',rows},{build:'one',rows:[]},{},{},{limit:2});
+ assert.equal(p.pending.length,2);
+ assert.equal(p.deferred.length,1);
+ assert.equal(p.deferred[0].status,'REVIEW_REQUIRED');
+});
