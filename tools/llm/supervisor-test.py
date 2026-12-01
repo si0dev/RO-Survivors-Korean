@@ -151,6 +151,35 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual(calls,["index","correct","verify"])
         self.assertFalse(waves[0]["new"])
 
+    def test_review_schema_only_allows_objectively_valid_approval(self):
+        branches=supervisor.decision_schema({"index":{"numbers":False},"correct":{"numbers":True}})["anyOf"]
+        accept=next(b for b in branches if b["properties"]["action"]["enum"]==["accept"])
+        self.assertEqual(accept["properties"]["model"]["enum"],["correct"])
+        self.assertEqual(accept["properties"]["reason"]["enum"],["none"])
+        self.assertFalse(accept["additionalProperties"])
+        invalid=supervisor.decision_schema({"index":{"numbers":False},"correct":{"numbers":False}})["anyOf"]
+        self.assertFalse(any(b["properties"]["action"]["enum"]==["accept"] for b in invalid))
+
+    def test_live_review_request_uses_schema_and_rejects_truncation(self):
+        from unittest.mock import patch,Mock
+        response=Mock(status_code=200)
+        approved=decision("accept","correct")
+        response.json.return_value={"choices":[{"finish_reason":"stop","message":{"content":approved}}]}
+        payload={"source":"Deals 10% ATK damage.","context":"synthetic","terms":{},
+                 "candidates":{"index":"20% ATK 피해","correct":"10% ATK 피해"},
+                 "checks":{"index":{"numbers":False},"correct":{"numbers":True}}}
+        with patch.object(supervisor.requests,"post",return_value=response) as post:
+            self.assertEqual(supervisor.model_call("verify",payload,{"verify":"http://localhost"}),approved)
+            request=post.call_args.kwargs["json"]
+            self.assertEqual(request["response_format"]["type"],"json_object")
+            self.assertEqual(request["response_format"]["schema"],supervisor.decision_schema(payload["checks"]))
+            response.json.return_value["choices"][0]["finish_reason"]="length"
+            with self.assertRaises(ValueError):
+                supervisor.model_call("verify",payload,{"verify":"http://localhost"})
+            response.status_code=400
+            with self.assertRaises(ValueError):
+                supervisor.model_call("verify",payload,{"verify":"http://localhost"})
+
     def test_empty_and_retry_limit(self):
         self.assertEqual(list(supervisor.rounds([],lambda *args: self.fail()))[0]["selected"],[])
         with self.assertRaises(ValueError):list(supervisor.rounds([row(1)],lambda *args:None,max_retries=4))

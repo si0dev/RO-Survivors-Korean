@@ -134,7 +134,7 @@ jobs:
             echo "No verified result; Kaggle account idle confirmed. Allow Colab fallback."
             echo "availability=retry" >> "$GITHUB_OUTPUT"
           else
-            echo "Unexpected Kaggle outcome without verified results."
+            echo "Kaggle worker did not pass; translate=$TRANSLATE verified=$PRESENT availability=$AVAILABILITY."
             exit 1
           fi
       - if: always()

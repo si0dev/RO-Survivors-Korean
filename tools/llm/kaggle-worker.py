@@ -222,7 +222,7 @@ def execute(response,code,expected,rows,run_id):
                 log("KAGGLE_SMOKE_DELIVERY" if os.environ.get("RO_KAGGLE_SMOKE")=="1" else "KAGGLE_DEPLOYMENT_PATH_HANDOFF",{"round":wave,"new":len(approved)-len(old),"total":len(approved)})
             if report["retry"]==0:
                 # Exhaust the generator so its model and temporary directory contexts close.
-                done=run("assert next(RO_ROUNDS,None) is None\nprint('RO_WAVES_DONE')",120)
+                done=run("assert next(RO_ROUNDS,None) is None\nshutil.rmtree(p,ignore_errors=True)\nglobals().pop('EXPECTED_ROWS',None)\nprint('RO_WAVES_DONE')",120)
                 assert "RO_WAVES_DONE" in done,"REMOTE_CLEANUP_UNCONFIRMED"
                 log("KAGGLE_FINAL_UNRESOLVED",len(rows)-len(approved))
                 log("KAGGLE_GPU_WORK_SECONDS",round(time.monotonic()-started,3))
@@ -236,10 +236,10 @@ def execute(response,code,expected,rows,run_id):
                 return
         raise RuntimeError("RETRY_LIMIT_EXCEEDED")
     finally:
-        try:run("if 'RO_ROUNDS' in globals(): RO_ROUNDS.close()\nif 'p' in globals(): shutil.rmtree(p,ignore_errors=True)\nglobals().pop('EXPECTED_ROWS',None)",120)
-        except Exception:pass
-        try:k.stop(shutdown_kernel=True)
-        except Exception:pass
+        # No extra remote execute/shutdown request here: the disconnected
+        # websocket client can block for many minutes. The owning session
+        # is cancelled and reconciled via the exact Kaggle ID in main().
+        log("JUPYTER_EXIT_VIA_SESSION_API",True)
 def main():
     api=ext.KaggleApi();api.authenticate();owner=api.get_config_value(api.CONFIG_NAME_USER)
     assert owner and re.fullmatch(r"[A-Za-z0-9_-]+",owner),"ACCOUNT_IDENTITY_INVALID"
@@ -296,9 +296,10 @@ def main():
                     assert op.name,"OPERATION_NAME_MISSING"
                     time.sleep(10);op=get(client,op.name)
             finally:
-                # Allocation retries require confirmed cleanup. Successful translation is
-                # sealed by CI first, then its exact session is reconciled independently.
-                if not allocated:cleanup(api,client,marker,run_id)
+                # Results are already atomic on the runner (and production
+                # waves are privately sealed before handoff). Cancel the exact
+                # session on every outcome, without another websocket RPC.
+                cleanup(api,client,marker,run_id)
             if allocated:
                 outcome("allocated");return
             if attempt<3:time.sleep(15)
