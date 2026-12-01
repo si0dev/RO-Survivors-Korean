@@ -78,7 +78,7 @@ for attempt in 1 2 3; do
   git push --force-with-lease="refs/heads/$branch:$old" origin "HEAD:refs/heads/$branch"
   test "$(git ls-remote origin "refs/heads/$branch" | cut -f1)" = "$(git rev-parse HEAD)"
   summary=$(node -p 'const s=require(process.env.UPDATE_DIR+"/summary.json"); "Build "+s.build+"; memory "+s.memory+"; model candidates "+s.model+"; conflict/source skips "+s.skipped.length+"; unresolved "+s.unresolved.length')
-  if ! gh pr create --base main --head "$branch" --title "Korean translation update" --body "$summary. Candidates were reconciled with the latest main and live source hashes immediately before publication."; then
+  if ! gh pr create --draft --base main --head "$branch" --title "Korean translation update" --body "$summary. Review this exact commit, then use publish-reviewed in Automatic translation update. Live sources and main are rechecked before a non-forced fast-forward."; then
     output retryable true
     exit 1
   fi

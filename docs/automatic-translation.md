@@ -11,8 +11,9 @@ does not use Google credentials, download models or start Colab.
   model before the next. Existing Drive cache paths are unchanged.
 - Reject malformed, structurally invalid or semantically rejected results.
   Model candidates are not human-approved merely because they pass.
-- Create a candidate PR with validated translations; existing main CI
-  publishes after merge. Never publish unreviewed model output directly.
+- Create a draft candidate PR with validated translations; the owner reviews
+  its exact SHA and explicitly requests guarded publication. Existing main CI
+  publishes after fast-forward. Never publish unreviewed model output directly.
 - Immediately before creating that PR, re-check the latest main translation
   records and a fresh game/wiki extraction. Drop only candidates whose source
   changed or disappeared, whose translation was added/changed/deleted, or
@@ -69,3 +70,20 @@ Start/refresh records expire after 24 hours to recover from abandoned or
 abnormally terminated work; refresh a legitimate longer task before expiry.
 The records contain only the task ID, actor, run and timestamps—never game
 source text.
+
+## Reviewed candidate publication
+
+The owner reviews the candidate diff and runs the existing workflow with
+`operation=publish-reviewed`, `candidate_pr` and the full reviewed
+`candidate_sha`. The job shares the finalization queue with manual task
+registration, refuses active manual tasks, and re-extracts live game and wiki.
+It reconstructs the candidate from sealed data and requires an exact match.
+If main or live source changes, the stale draft is closed and sealed results
+are queued for reconciliation without a GPU; the replacement needs review.
+A non-forced fast-forward is the only supported write to main from this job.
+The job explicitly dispatches the existing main validation/publication workflow
+because a GITHUB_TOKEN push does not normally trigger another push workflow.
+Closing an automatic candidate also checks the private recovery queue.
+Draft status is a procedural guard, not a repository-wide restriction: owners
+with permission to change PR state or push directly can bypass it. Repository
+branch protection/rulesets are necessary to enforce restrictions on those paths.

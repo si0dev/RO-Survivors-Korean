@@ -75,14 +75,18 @@ test('8 engine publication remains independent from translation finalization',()
 
 test('9 concurrent CI is neither globally queued nor cancelled',()=>{
  assert.doesNotMatch(workflow.slice(0,workflow.indexOf('jobs:')),/concurrency:/);
- assert.equal([...workflow.matchAll(/group: translation-finalize\n\s+queue: max/g)].length,2);
+ assert.equal([...workflow.matchAll(/group: translation-finalize\n\s+queue: max/g)].length,3);
 });
 
-test('10 main movement retries comparison from the new head',()=>{
+test('10 main movement retries comparison from the new head',async()=>{
  assert.match(finalizer,/for attempt in 1 2 3/);
  assert.match(finalizer,/Main changed during final validation; retrying/);
  assert.match(finalizer,/continue/);
  assert.match(ci,/Automatic candidate is stale/);
+ assert.match(finalizer,/gh pr create --draft/);
+ const reviewed=await readFile(new URL('../tools/llm/publish-reviewed.sh',import.meta.url),'utf8');
+ assert.match(reviewed,/git push origin "\$APPROVED_SHA:refs\/heads\/main"/);
+ assert.match(reviewed,/git diff --cached --quiet "\$APPROVED_SHA" -- translations\//);
 });
 
 test('11 changed game source hash rejects stale verified translation',async()=>{
