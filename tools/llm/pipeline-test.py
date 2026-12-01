@@ -38,6 +38,11 @@ class Contract(unittest.TestCase):
         self.assertEqual(p.choose(row,{"original":"REJECT","corrected":"ACCEPT"})["status"],"REVIEW_REQUIRED")
         row["corrected"]="피해량 +2"
         self.assertEqual(p.choose(row,{"original":"REJECT","corrected":"ACCEPT"})["ko"],row["corrected"])
+    def test_transport_error_is_not_a_quality_rejection(self):
+        row={"id":"1","source":"Damage +2","terms":{},"draft":"피해 +2","corrected":"피해량 +2","index_status":"COMPLETED","correction_status":"COMPLETED"}
+        self.assertEqual(p.choose(row,{"original":"ERROR","corrected":"REJECT"})["status"],"MODEL_INCOMPLETE")
+        self.assertEqual(p.choose(row,{"original":"REJECT","corrected":"REJECT"})["status"],"REVIEW_REQUIRED")
+        self.assertEqual(p.choose(row,{"original":"ACCEPT","corrected":"ERROR"})["status"],"MODEL_VERIFIED")
     def test_approved_term_required(self):
         self.assertFalse(p.quality_checks("Haste","재빠름",{"Haste":"가속"})["terms"])
         self.assertTrue(p.quality_checks("Haste","가속",{"Haste":"가속"})["terms"])

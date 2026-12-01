@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {identify} from '../src/core.mjs';
-import {plan,assemble} from '../tools/llm/update.mjs';
+import {plan,assemble,reconcile,advanceReviewState} from '../tools/llm/update.mjs';
 test('production plan uses only new or changed source and unique memory',async()=>{
  const a=await identify({kind:'ui',key:'a',en:'Settings'}),b=await identify({kind:'wiki',key:'Settings',en:'Settings'}),c=await identify({kind:'ui',key:'c',en:'New skill'});
  const p=await plan({build:'one',rows:[a,c]},{build:'one',rows:[b]},{[a.id]:{sourceHash:a.sourceHash,ko:'설정',placeholders:[]}},{[a.id]:{type:'fixed',reason:'stable-label'}});
@@ -56,7 +56,7 @@ test('production plan honors a configured per-run model translation limit',async
  const p=await plan({build:'one',rows},{build:'one',rows:[]},{},{},{limit:2});
  assert.equal(p.pending.length,2);
  assert.equal(p.deferred.length,1);
- assert.equal(p.deferred[0].status,'REVIEW_REQUIRED');
+ assert.equal(p.deferred[0].status,'BATCH_LIMIT');
 });
 
 test('default batch size remains 200 and a larger configured batch is honored',async()=>{
@@ -148,4 +148,55 @@ test('provider handoff processes only missing IDs and preserves earlier verified
   const work=await assemble(p,merged);
   assert.deepEqual(work.rows.map(r=>r.id),[sources[0].id,sources[2].id]);
  }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('quality rejection is bounded per source hash, while missing system results do not consume attempts',async()=>{
+ const [a,b]=await Promise.all(['Damage +2','Damage +3'].map((en,i)=>identify({kind:'ui',key:'hold-'+i,en})));
+ const game={build:'one',rows:[a,b]},wiki={build:'one',rows:[]};
+ let state={};
+ for(const attempt of ['101','102']){
+  const p=await plan(game,wiki,{},{},{reviewHolds:state,attempt});
+  const work=await reconcile(await assemble(p,[{id:p.pending[0].id,ko:'',status:'REVIEW_REQUIRED'}]),game,wiki,{});
+  state=advanceReviewState(state,p,work).state;
+  // Replaying a sealed result is not another independent attempt.
+  state=advanceReviewState(state,p,work).state;
+ }
+ assert.deepEqual(state[a.id],{sourceHash:a.sourceHash,attempts:['101','102']});
+ assert.equal(state[b.id],undefined);
+ const next=await plan(game,wiki,{},{},{reviewHolds:state,attempt:'103'});
+ assert.deepEqual(next.pending.map(r=>r.source),['Damage +3']);
+ assert.equal(next.deferred[0].status,'MANUAL_REVIEW');
+ const changed=await identify({kind:'ui',key:'hold-0',en:'Damage +4'});
+ const fresh=await plan({build:'two',rows:[changed]},{build:'two',rows:[]},{},{},{reviewHolds:state,attempt:'104'});
+ assert.equal(fresh.pending.length,1);
+});
+
+test('a stale or manually resolved failure cannot consume a current source retry',async()=>{
+ const row=await identify({kind:'ui',key:'stale-failure',en:'Damage +2'});
+ const game={build:'one',rows:[row]},wiki={build:'one',rows:[]};
+ const p=await plan(game,wiki,{},{},{attempt:'101'});
+ const rejected=await assemble(p,[{id:p.pending[0].id,ko:'',status:'REVIEW_REQUIRED'}]);
+ const changed={build:'two',rows:[{kind:'ui',key:row.key,en:'Damage +3'}]};
+ const stale=await reconcile(rejected,changed,{build:'two',rows:[]},{});
+ assert.deepEqual(advanceReviewState({},p,stale).state,{});
+ const manual=await reconcile(rejected,game,wiki,{[row.id]:{sourceHash:row.sourceHash,ko:'피해 +2',placeholders:[]}});
+ assert.deepEqual(advanceReviewState({},p,manual).state,{});
+});
+
+test('inventory distinguishes mixed, changed, missing and unobserved records without deleting or retranslating existing mixed text',async()=>{
+ const [mixed,changed,missing,unseen]=await Promise.all(['Ice skill','Damage +3','New item','Old item'].map((en,i)=>identify({kind:'ui',key:'diagnostic-'+i,en})));
+ const old=await identify({kind:'ui',key:changed.key,en:'Damage +2'});
+ const record=(r,ko)=>({sourceHash:r.sourceHash,ko,placeholders:[]});
+ const entries={[mixed.id]:record(mixed,'Ice 스킬'),[changed.id]:record(old,'피해 +2'),[unseen.id]:record(unseen,'이전 아이템')};
+ const game={build:'one',rows:[changed,missing],observed:[mixed,changed,missing].map(({id,sourceHash,kind})=>({id,sourceHash,kind}))};
+ const p=await plan(game,{build:'one',rows:[],observed:[]},entries);
+ assert.deepEqual(p.diagnostics.map(({id,reason})=>[id,reason]),[[mixed.id,'MIXED_TRANSLATION'],[changed.id,'SOURCE_CHANGED'],[missing.id,'MISSING_TRANSLATION'],[unseen.id,'SOURCE_NOT_OBSERVED']]);
+ assert.deepEqual(p.pending.map(r=>r.source),['Damage +3','New item']);
+ assert.equal(p.diagnostics.some(d=>Object.hasOwn(d,'source')),false);
+});
+
+test('structural manual holds are distinguished from a batch capacity limit',async()=>{
+ const [a,b,c]=await Promise.all(['First','Second','A'.repeat(1201)].map((en,i)=>identify({kind:'ui',key:'limit-type-'+i,en})));
+ const p=await plan({build:'one',rows:[a,b,c]},{build:'one',rows:[]},{},{},{limit:1});
+ assert.deepEqual(p.deferred.map(r=>r.status),['BATCH_LIMIT','MANUAL_REVIEW']);
 });
