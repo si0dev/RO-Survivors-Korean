@@ -2,10 +2,10 @@ import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {identify,samePlaceholders,placeholders} from '../../src/core.mjs';
+import {identify,placeholders} from '../../src/core.mjs';
 import {loadCatalog,mergeRecords,saveParts} from '../records.mjs';
 import {buildMemory} from './memory.mjs';
-import {untranslatedForeign} from '../translation-quality.mjs';
+import {translationIssue} from '../translation-quality.mjs';
 const read=async p=>JSON.parse(await readFile(p,'utf8'));
 const write=async(p,v)=>writeFile(p,JSON.stringify(v,null,2)+'\n',{mode:0o600});
 const recordHash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -28,7 +28,7 @@ export async function plan(game,wiki,entries,decisions={},{limit=200}={}){
   const existing=entries[r.id];
   rows.push({id,record:{kind:r.kind,key:r.key,en:r.en,sourceHash:r.sourceHash,id:r.id,baseline:existing?{recordHash:recordHash(existing)}:null}});
   const exact=memory.lookupReusable(source,r.kind);
-  if(exact!==null&&samePlaceholders(source,exact)&&!untranslatedForeign(exact).length){
+  if(exact!==null&&!translationIssue(source,exact)){
    reused.push({id,ko:exact,status:'APPROVED_MEMORY'});
   }else if(source==='1M'){
    deferred.push({id,status:'NUMERIC_SHORTHAND'});
@@ -53,9 +53,10 @@ export async function assemble(plan,verified){
   const r=byId.get(result.id);
   if(!r)throw Error('UNKNOWN_RESULT');
   if(['APPROVED_MEMORY','MODEL_VERIFIED'].includes(result.status)){
-   if(typeof result.ko!=='string'||!result.ko.trim()||!samePlaceholders(r.en??r.key,result.ko))throw Error('INVALID_CANDIDATE');
-   if(untranslatedForeign(result.ko).length){
-    unresolved.push({id:r.id,sourceHash:r.sourceHash,reason:'UNTRANSLATED_LATIN'});
+   if(typeof result.ko!=='string'||!result.ko.trim())throw Error('INVALID_CANDIDATE');
+   const issue=translationIssue(r.en??r.key,result.ko);
+   if(issue){
+    unresolved.push({id:r.id,sourceHash:r.sourceHash,reason:issue});
     continue;
    }
    approved.push({...r,ko:result.ko,approved:true,origin:result.status});
@@ -93,7 +94,7 @@ export async function apply(work){
  const approved=[];
  for(const row of work.rows){
   const r=await identify(row);
-  if(r.id!==row.id||r.sourceHash!==row.sourceHash||row.approved!==true||!samePlaceholders(r.en??r.key,r.ko)||untranslatedForeign(r.ko).length)throw Error('INVALID_APPROVED_ROW');
+  if(r.id!==row.id||r.sourceHash!==row.sourceHash||row.approved!==true||translationIssue(r.en??r.key,r.ko))throw Error('INVALID_APPROVED_ROW');
   const existing=base.entries[r.id]??extra.entries[r.id];
   if(existing?.sourceHash===r.sourceHash)continue;
   const record={...existing,sourceHash:r.sourceHash,ko:r.ko,placeholders:placeholders(r.en??r.key)};
