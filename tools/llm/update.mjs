@@ -43,8 +43,10 @@ export async function plan(game,wiki,entries,decisions={},{limit=200}={}){
 }
 export async function assemble(plan,verified){
  const expected=new Set(plan.pending.map(r=>r.id));
- if(verified.length!==expected.size||new Set(verified.map(r=>r.id)).size!==verified.length||verified.some(r=>!expected.has(r.id)||!['MODEL_VERIFIED','REVIEW_REQUIRED'].includes(r.status)))throw Error('INCOMPLETE_MODEL_RESULTS');
- const all=[...plan.reused,...verified,...plan.deferred];
+ if(!Array.isArray(verified)||new Set(verified.map(r=>r?.id)).size!==verified.length||verified.some(r=>!r||!expected.has(r.id)||!['MODEL_VERIFIED','REVIEW_REQUIRED'].includes(r.status)))throw Error('INCOMPLETE_MODEL_RESULTS');
+ const received=new Set(verified.map(r=>r.id));
+ const missing=plan.pending.filter(r=>!received.has(r.id)).map(r=>({id:r.id,status:'MODEL_INCOMPLETE'}));
+ const all=[...plan.reused,...verified,...missing,...plan.deferred];
  if(all.length!==plan.rows.length||new Set(all.map(r=>r.id)).size!==all.length)throw Error('ROUTING_INCOMPLETE');
  const byId=new Map(plan.rows.map(r=>[r.id,r.record])),approved=[],unresolved=[];
  for(const result of all){
