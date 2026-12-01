@@ -80,7 +80,7 @@ jobs:
           python tools/llm/pipeline-test.py -v
           python test/discord-notify-test.py -v
           python -m compileall -q tools/llm
-          bash -n tools/llm/workflow.sh tools/llm/drive-transfer.sh tools/llm/finalize-update.sh tools/llm/publish-reviewed.sh tools/llm/recover-deferred.sh
+          for script in tools/llm/*.sh; do bash -n "$script"; done
           bash test/translation-publication.sh
           bash test/colab-adc-failover.sh
           bash test/isolated-adc-worker.sh
