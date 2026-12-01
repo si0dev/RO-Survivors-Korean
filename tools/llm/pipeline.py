@@ -254,6 +254,7 @@ def run(tmp,session,stage):
     if audit and (set(audit_refs)!=set(ids) or any(v is not None and not isinstance(v,str) for v in audit_refs.values())):
         raise RuntimeError("AUDIT_REFERENCE_SCHEMA")
     results={}
+    partial=False
     if active:
         if not (tmp/"chain-prefetch-ready").is_file(): raise RuntimeError("LLM_PREFETCH_REQUIRED")
         marker="RO_LLM_"+uuid.uuid4().hex+"="
@@ -308,11 +309,22 @@ def run(tmp,session,stage):
         args=["colab","--auth=adc","--config",str(tmp/"sessions.json"),"exec","-s",session,"--timeout",str(limit),"-f",str(path)]
         rc,raw=kernel.invoke(args,limit+30,on_line=on_line,on_wait=waiting)
         if rc or not cleaned or set(results)!=expected:
-            if rc: kernel.report_failure("LLM_"+stage.upper(),raw,kernel.assignment_count,print)
-            raise RuntimeError("LLM_REMOTE_INCOMPLETE")
+            recoverable=rc and kernel.report_failure("LLM_"+stage.upper(),raw,kernel.assignment_count,print)==75
+            # Only a production verification interrupted by a recoverable
+            # transport failure can yield independent verified results.
+            # Malformed/duplicate records already fail at the transport seam.
+            if stage!="verify" or audit or not recoverable or not any(
+                choose(row,results[row["id"]])["status"]=="MODEL_VERIFIED"
+                for row in rows if row["id"] in results
+            ):
+                raise RuntimeError("LLM_REMOTE_INCOMPLETE")
+            partial=True
+            print(f"LLM_PARTIAL_VERIFICATION={len(results)}/{len(active)}",flush=True)
     output=[]
     for row in rows:
         result=results.get(row["id"])
+        if partial and result is None:
+            continue
         if stage=="index":
             output.append({**row,"draft":result["value"],"index_status":result["status"]})
         elif stage=="correct":
