@@ -401,7 +401,7 @@ jobs:
       queue: max
     permissions:
       contents: write
-      pull-requests: write
+      actions: write
     outputs:
       committed: ${{ steps.publish.outputs.committed }}
       retryable: ${{ steps.publish.outputs.retryable }}
@@ -410,7 +410,7 @@ jobs:
       HAS_PENDING: ${{ needs.inventory.outputs.pending != '0' }}
       HAS_SELECTED: ${{ needs.inventory.outputs.recovered == 'true' || (needs.kaggle_primary.result == 'success' && needs.kaggle_primary.outputs.availability == 'allocated') || (needs.adc_primary.result == 'success' && needs.adc_primary.outputs.availability == 'allocated') || (needs.adc_v2.result == 'success' && needs.adc_v2.outputs.availability == 'allocated') || (needs.adc_v3.result == 'success' && needs.adc_v3.outputs.availability == 'allocated') }}
     steps:
-      - name: Require complete verified results when models were needed
+      - name: Require independently verified results when models were needed
         run: |
           if [[ "$HAS_PENDING" == true && "$HAS_SELECTED" != true ]]; then
             echo "No successful translation worker; no translation candidates imported."
@@ -433,7 +433,7 @@ jobs:
       - name: Check finalization-only blockers
         id: gate
         env:
-          GH_TOKEN: ${{ secrets.TRANSLATION_UPDATE_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: |
           active=$(bash tools/llm/drive-transfer.sh state-count)
@@ -469,23 +469,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci-dependencies.sh restore browser
-      - name: Reconcile, validate and open candidate update pull request
+      - name: Reconcile, validate and publish verified translation data
         id: publish
         if: steps.gate.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ secrets.TRANSLATION_UPDATE_TOKEN || github.token }}
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: bash tools/llm/finalize-update.sh
-      - name: Notify candidate pull request
-        if: steps.publish.outputs.committed == 'true'
-        continue-on-error: true
-        env:
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          GH_TOKEN: ${{ github.token }}
-          COUNT: ${{ steps.publish.outputs.count }}
-        run: |
-          pr=$(gh pr view "automation/translation-update-$GITHUB_RUN_ID" --json url --jq .url)
-          python3 tools/llm/discord-notify.py candidate "$COUNT" "$pr"
       - if: always()
         run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
   discard:
@@ -515,14 +505,9 @@ jobs:
           SOURCE_RUN: ${{ needs.inventory.outputs.recover_run }}
         run: |
           set -euo pipefail
-          # Keep a published candidate's sealed input until the PR closes,
-          # so a stale PR can be rebuilt without allocating another GPU.
-          if [[ "$COMMITTED" == true ]]; then
-            bash tools/llm/drive-transfer.sh keep-if-complete
-            if [[ "$RECOVERED" == true && -n "$SOURCE_RUN" ]]; then
-              bash tools/llm/drive-transfer.sh delete "" "" "$SOURCE_RUN"
-            fi
-          elif [[ "$FINISH" == success && "$DEFERRED" != true ]]; then
+          # Once validated data is committed and deployment is dispatched,
+          # the main history can recover publication without GPU results.
+          if [[ "$FINISH" == success && "$DEFERRED" != true ]]; then
             bash tools/llm/drive-transfer.sh delete
             if [[ "$RECOVERED" == true && -n "$SOURCE_RUN" ]]; then
               bash tools/llm/drive-transfer.sh delete "" "" "$SOURCE_RUN"
@@ -539,7 +524,7 @@ jobs:
           # Drain further sealed results after a recovered batch was a no-op.
           # The existing state job serializes discovery; this never starts a
           # fresh translation inventory or a GPU.
-          if [[ "$RECOVERED" == true && "$FINISH" == success && "$DEFERRED" != true && "$COMMITTED" != true ]]; then
+          if [[ "$RECOVERED" == true && "$FINISH" == success && "$DEFERRED" != true ]]; then
             gh workflow run auto-translate.yml --ref main -f operation=drain-deferred
           fi
 
