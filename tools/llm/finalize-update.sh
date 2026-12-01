@@ -114,8 +114,10 @@ JS
   fi
   # Pushes made by GITHUB_TOKEN do not trigger the existing deployment CI.
   # If dispatch fails, a later run compares the real published data again.
+  partial=$(node -p 'require(process.env.UPDATE_DIR+"/summary.json").unresolved.length>0')
+  committed_sha=$(git rev-parse HEAD)
   for dispatch_attempt in 1 2 3; do
-    if gh workflow run ci.yml --ref main; then
+    if gh workflow run ci.yml --ref main -f "translation_commit=$committed_sha" -f "translation_partial=$partial" -f "translation_recovered=${RECOVERED:-false}"; then
       output deferred false
       output committed true
       output count "$count"
