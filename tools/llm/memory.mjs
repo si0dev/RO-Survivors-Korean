@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {requiredTerms} from '../translation-quality.mjs';
 const hash=s=>createHash('sha256').update(s,'utf8').digest('hex');
 const escape=s=>s.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g,'\\$&');
 // Candidate vocabulary only. Korean values always come from matching approved hashes.
@@ -52,7 +53,7 @@ export function buildMemory(entries,decisions={}){
     if(values.size===1)result[match[0]]=[...values][0];
    }
   }
-  return result;
+  return requiredTerms(source,result);
  }
  return {lookup,lookupReusable,terms};
 }
