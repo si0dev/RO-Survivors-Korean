@@ -147,8 +147,11 @@ def verify_production(report,expected,rows,run_id):
     counts={"original":original,"recovered":report["verified"]-original,"verified":report["verified"],"total":len(rows)}
     (output.parent/"notification-counts.json").write_text(json.dumps(counts),encoding="utf-8")
     log("KAGGLE_PRODUCTION_RESULT",{k:report[k] for k in ("input_count","verified","complete","elapsed_seconds","stage_metrics","status_counts","stage_overlap_seconds") if k in report})
+class RecoverableInterruption(RuntimeError):pass
+
 def execute(response,code,expected,rows,run_id):
     from jupyter_kernel_client import KernelClient
+    from websocket import WebSocketConnectionClosedException,WebSocketTimeoutException
     base,token=endpoint(response)
     k=KernelClient(server_url=base,token=token)
     try:
@@ -156,6 +159,10 @@ def execute(response,code,expected,rows,run_id):
         deadline=time.monotonic()+3600
         previous=[]
         output_path=pathlib.Path(os.environ["RO_KAGGLE_LLM_DIR"])/"verified.json"
+        output_path.unlink(missing_ok=True)
+        def invalidate():
+            output_path.unlink(missing_ok=True)
+            (output_path.parent/"notification-counts.json").unlink(missing_ok=True)
         checkpoint="print('RO_CHECKPOINT='+json.dumps(next(RO_CHECKPOINTS),ensure_ascii=False),flush=True)"
         command=code+"\nRO_CHECKPOINTS=run_translation_benchmark()\n"+checkpoint
         for _ in range(len(rows)):
@@ -163,15 +170,15 @@ def execute(response,code,expected,rows,run_id):
                 remaining=int(deadline-time.monotonic())
                 if remaining<=0:raise TimeoutError("KAGGLE_DEADLINE")
                 result=k.execute(command,timeout=remaining,stop_on_error=True)
-            except (ConnectionError,TimeoutError):
+            except (ConnectionError,TimeoutError,WebSocketConnectionClosedException,WebSocketTimeoutException):
                 if output_path.exists():
                     log("KAGGLE_PARTIAL_VERIFICATION",len(previous));return
-                raise
+                # No verified checkpoint, but a specific transport failure is retryable.
+                raise RecoverableInterruption("KAGGLE_TRANSPORT_INTERRUPTED") from None
             output="".join("".join(o.get("text",[])) for o in result.get("outputs",[]) if o.get("output_type")=="stream" and o.get("name")=="stdout")
             reports=[line[len("RO_CHECKPOINT="):] for line in output.splitlines() if line.startswith("RO_CHECKPOINT=")]
-            if not reports:
-                if output_path.exists():
-                    log("KAGGLE_PARTIAL_VERIFICATION",len(previous));return
+            if result.get("status")!="ok" or not reports or any(o.get("output_type")=="error" for o in result.get("outputs",[])):
+                invalidate()
                 raise RuntimeError("REMOTE_REPORT_UNAVAILABLE")
             try:
                 assert len(reports)==1,"AMBIGUOUS_CHECKPOINT"
@@ -180,8 +187,7 @@ def execute(response,code,expected,rows,run_id):
                 assert len(current)>len(previous) and current[:len(previous)]==previous,"CHECKPOINT_CONFLICT"
                 verify_production(report,expected,rows,run_id)
             except (AssertionError,ValueError,KeyError,TypeError,IndexError):
-                output_path.unlink(missing_ok=True)
-                (output_path.parent/"notification-counts.json").unlink(missing_ok=True)
+                invalidate()
                 raise
             previous=current
             if report["complete"]:return
@@ -250,6 +256,9 @@ def main():
         log("KAGGLE_FALLBACK","allocation timeout after three confirmed cleanups");outcome("retry")
 if __name__=="__main__":
     try:main()
+    except RecoverableInterruption:
+        # main() already reconciles its exact session in the finally block.
+        outcome("retry")
     except Exception as e:
         log("KAGGLE_WORKER_FAILED",str(e) if re.fullmatch(r"[A-Z0-9_]+",str(e)) else type(e).__name__)
         raise SystemExit(1) from None

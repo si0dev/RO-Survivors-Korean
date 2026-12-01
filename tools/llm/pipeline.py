@@ -8,7 +8,11 @@ def load(name,path=None):
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 def write(path,data):
-    path.write_text(json.dumps(data,ensure_ascii=False),encoding="utf-8")
+    temp=path.with_suffix(path.suffix+".tmp")
+    temp.write_text(json.dumps(data,ensure_ascii=False),encoding="utf-8")
+    temp.chmod(0o600);temp.replace(path)
+class RecoverableInterruption(RuntimeError):
+    """The provider transport was interrupted; cleanup must precede failover."""
 contract=load("colab-translate")
 check_output=contract.check_output
 required_terms=contract.required_terms
@@ -246,7 +250,8 @@ def run(tmp,session,stage):
     if len(set(ids))!=len(ids) or any(not re.fullmatch(r"[0-9]{1,6}",i) for i in ids):
         raise RuntimeError("LLM_INPUT_IDS")
     active=rows if stage=="index" else [r for r in rows if r.get("draft")]
-    audit=stage=="verify" and os.environ.get("RO_LIVE_AUDIT")=="1"
+    audit_mode=os.environ.get("RO_LIVE_AUDIT")=="1"
+    audit=stage=="verify" and audit_mode
     audit_refs=read(tmp/"audit-references.json") if audit else None
     if audit and (set(audit_refs)!=set(ids) or any(v is not None and not isinstance(v,str) for v in audit_refs.values())):
         raise RuntimeError("AUDIT_REFERENCE_SCHEMA")
@@ -310,11 +315,13 @@ def run(tmp,session,stage):
             # Only a production verification interrupted by a recoverable
             # transport failure can yield independent verified results.
             # Malformed/duplicate records already fail at the transport seam.
-            if stage!="verify" or audit or not recoverable or not any(
-                choose(row,results[row["id"]])["status"]=="MODEL_VERIFIED"
+            if not recoverable or audit_mode:
+                raise RuntimeError("LLM_REMOTE_INCOMPLETE")
+            if stage!="verify" or not any(
+                choose(row,results[row["id"]])["status"]!="MODEL_INCOMPLETE"
                 for row in rows if row["id"] in results
             ):
-                raise RuntimeError("LLM_REMOTE_INCOMPLETE")
+                raise RecoverableInterruption("LLM_TRANSPORT_INTERRUPTED")
             partial=True
             print(f"LLM_PARTIAL_VERIFICATION={len(results)}/{len(active)}",flush=True)
     output=[]
@@ -339,5 +346,7 @@ def run(tmp,session,stage):
 if __name__=="__main__":
     mode,tmp,session,*args=sys.argv[1:]
     if mode=="prefetch": raise SystemExit(prefetch(pathlib.Path(tmp),session))
-    if mode=="run": run(pathlib.Path(tmp),session,*args)
+    if mode=="run":
+        try:run(pathlib.Path(tmp),session,*args)
+        except RecoverableInterruption:raise SystemExit(75) from None
     else: raise SystemExit("LLM_MODE")

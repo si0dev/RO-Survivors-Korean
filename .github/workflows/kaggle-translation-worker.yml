@@ -116,11 +116,11 @@ jobs:
             else
               echo "availability=partial" >> "$GITHUB_OUTPUT"
             fi
-          elif [[ "$TRANSLATE" == failure || "$AVAILABILITY" == retry ]]; then
+          elif [[ "$TRANSLATE" == success && "$AVAILABILITY" == retry ]]; then
             echo "No verified result; Kaggle account idle confirmed. Allow Colab fallback."
             echo "availability=retry" >> "$GITHUB_OUTPUT"
           else
-            echo "Unexpected Kaggle outcome without verified results."
+            echo "::error::Kaggle failure was not classified as safe for fallback."
             exit 1
           fi
       - if: always()

@@ -119,6 +119,6 @@ def report_failure(phase,raw,probe,emit):
         return 1
     if category=="AUTH":
         return 1
-    if count==0 or category in ("CONNECTION_LOST","KERNEL_GONE","SESSION_GONE","FILE_UNAVAILABLE","TIMEOUT","HEARTBEAT_TIMEOUT") or re.search(r"RCLONE_BOOTSTRAP_CONNECTION|RCLONE_BOOTSTRAP_HTTP_50[234]|LOCAL_MODEL_COPY_TIMEOUT",raw):
+    if category in ("CONNECTION_LOST","KERNEL_GONE","SESSION_GONE","TIMEOUT","HEARTBEAT_TIMEOUT") or re.search(r"RCLONE_BOOTSTRAP_CONNECTION|RCLONE_BOOTSTRAP_HTTP_50[234]|LOCAL_MODEL_COPY_TIMEOUT",raw):
         return 75
     return 1
