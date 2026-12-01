@@ -1,4 +1,17 @@
 import {samePlaceholders} from '../src/core.mjs';
+import {readFileSync} from 'node:fs';
+const glossary=JSON.parse(readFileSync(new URL('./llm/approved-terms.json',import.meta.url),'utf8'));
+const escapeTerm=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\import {samePlaceholders} from '../src/core.mjs';');
+export function requiredTerms(source,hints={}){
+ const names=Object.keys(glossary).sort((a,b)=>b.length-a.length);
+ const pattern=new RegExp('(?<![\\p{L}\\p{N}_])(?:'+names.map(escapeTerm).join('|')+')(?![\\p{L}\\p{N}_])','giu');
+ const terms={};
+ for(const match of source.matchAll(pattern)){
+  const key=names.find(k=>k.toLowerCase()===match[0].toLowerCase());
+  if(!Object.keys(hints).some(k=>k.toLowerCase()!==key.toLowerCase()&&k.toLowerCase().includes(key.toLowerCase())))terms[key]=glossary[key];
+ }
+ return {...Object.fromEntries(Object.entries(hints).filter(([k])=>!Object.keys(terms).some(t=>t.toLowerCase()===k.toLowerCase()))),...terms};
+}
 // A conservative, explicit allowlist for intentional Latin text in Korean records.
 // Do not silently approve unknown English words, even inside otherwise Korean sentences.
 const tokens=new Set('ATK MATK HP SP STR AGI VIT INT DEX LUK MVP NPC PvP PVP AoE DPS EXP DEF MDEF ASPD FLEE HIT GS UI ID Lv RO VIP BGM FPS PC MP HUD URL OK MAX MIN CD AFK SFX RGB UTC WASD QWERTY ESC Esc Shift Ctrl Alt Enter Tab Space px RWC KP RMT VPN LB RB LT RT Start II III IV VI VII VIII IX XI XII'.split(' '));
@@ -66,12 +79,13 @@ function numbersMatch(source,ko){
  ));
  return [...actual].every(([token,n])=>n<=(expected.get(token)??0)+(allowed.get(token)??0));
 }
-export function translationIssue(source,ko){
+export function translationIssue(source,ko,hints={}){
  if(typeof ko!=='string'||!ko.trim())return 'INVALID_CANDIDATE';
  if(!samePlaceholders(source,ko))return 'PLACEHOLDER_MISMATCH';
  if(untranslatedForeign(ko).length)return 'UNTRANSLATED_LATIN';
  if(!numbersMatch(source,ko))return 'NUMERIC_MISMATCH';
  const abbreviations=s=>JSON.stringify((s.match(statAbbreviations)??[]).sort());
  if(abbreviations(source)!==abbreviations(ko))return 'ABBREVIATION_MISMATCH';
+ if(Object.values(requiredTerms(source,hints)).some(term=>!ko.includes(term)))return 'TERM_MISMATCH';
  return null;
 }
