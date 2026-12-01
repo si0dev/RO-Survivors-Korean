@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {identify} from '../src/core.mjs';
 import {plan,assemble} from '../tools/llm/update.mjs';
 test('production plan uses only new or changed source and unique memory',async()=>{
- const a=await identify({kind:'ui',key:'a',en:'Haste'}),b=await identify({kind:'wiki',key:'Haste',en:'Haste'}),c=await identify({kind:'ui',key:'c',en:'New skill'});
- const p=await plan({build:'one',rows:[a,c]},{build:'one',rows:[b]},{[a.id]:{sourceHash:a.sourceHash,ko:'가속',placeholders:[]}});
+ const a=await identify({kind:'ui',key:'a',en:'Settings'}),b=await identify({kind:'wiki',key:'Settings',en:'Settings'}),c=await identify({kind:'ui',key:'c',en:'New skill'});
+ const p=await plan({build:'one',rows:[a,c]},{build:'one',rows:[b]},{[a.id]:{sourceHash:a.sourceHash,ko:'설정',placeholders:[]}},{[a.id]:{type:'fixed',reason:'stable-label'}});
  assert.equal(p.rows.length,2);
  assert.equal(p.pending.length,1);
  assert.equal(p.reused.length,1);
@@ -67,4 +67,12 @@ test('default batch size remains 200 and a larger configured batch is honored',a
  assert.equal(larger.pending.length,201);
  assert.equal(larger.deferred.length,0);
  for(const limit of [0,-1,1.5,NaN,Infinity])await assert.rejects(plan(game,wiki,{},{},{limit}),/INVALID_TRANSLATION_LIMIT/);
+});
+
+test('an identical source hash does not authorize reuse in an uncertain context',async()=>{
+ const a=await identify({kind:'ui',key:'charge-battery',en:'Charge'}),b=await identify({kind:'name',key:'charge-skill',en:'Charge'});
+ const entries={[a.id]:{sourceHash:a.sourceHash,ko:'충전',placeholders:[]}};
+ const p=await plan({build:'one',rows:[a,b]},{build:'one',rows:[]},entries,{[a.id]:{type:'variable',reason:'insufficient-context'}});
+ assert.equal(p.reused.length,0);
+ assert.equal(p.pending.length,1);
 });
