@@ -11,7 +11,9 @@ test('production plan uses only new or changed source and unique memory',async()
  const work=await assemble(p,[{id:p.pending[0].id,ko:'신규 스킬',status:'MODEL_VERIFIED'}]);
  assert.equal(work.rows.length,2);
  assert.equal(work.unresolved.length,0);
- await assert.rejects(assemble(p,[]),/INCOMPLETE_MODEL_RESULTS/);
+ const incomplete=await assemble(p,[]);
+ assert.equal(incomplete.rows.length,1);
+ assert.equal(incomplete.unresolved[0].reason,'MODEL_INCOMPLETE');
  const rejected=await assemble(p,[{id:p.pending[0].id,ko:'',status:'REVIEW_REQUIRED'}]);
  assert.equal(rejected.rows.length,1);
  assert.equal(rejected.unresolved.length,1);
@@ -75,4 +77,15 @@ test('an identical source hash does not authorize reuse in an uncertain context'
  const p=await plan({build:'one',rows:[a,b]},{build:'one',rows:[]},entries,{[a.id]:{type:'variable',reason:'insufficient-context'}});
  assert.equal(p.reused.length,0);
  assert.equal(p.pending.length,1);
+});
+
+test('a partial verified batch retains independent successes but rejects corrupt result identity',async()=>{
+ const rows=await Promise.all(['Damage +2','Damage +3','Damage +4'].map((en,i)=>identify({kind:'ui',key:'partial-'+i,en})));
+ const p=await plan({build:'one',rows},{build:'one',rows:[]},{});
+ const first={id:p.pending[0].id,ko:'피해 +2',status:'MODEL_VERIFIED'};
+ const result=await assemble(p,[first]);
+ assert.deepEqual(result.rows.map(r=>r.id),[rows[0].id]);
+ assert.deepEqual(result.unresolved.map(r=>[r.id,r.reason]),[[rows[1].id,'MODEL_INCOMPLETE'],[rows[2].id,'MODEL_INCOMPLETE']]);
+ await assert.rejects(assemble(p,[first,first]),/INCOMPLETE_MODEL_RESULTS/);
+ await assert.rejects(assemble(p,[{...first,id:'unknown'}]),/INCOMPLETE_MODEL_RESULTS/);
 });
