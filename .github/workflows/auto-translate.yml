@@ -6,6 +6,11 @@ on:
         description: 'Recover sealed results from a previous automatic translation run (optional)'
         required: false
         type: string
+      retry_attempt:
+        description: 'Automatic follow-up attempt (0 for ordinary runs)'
+        required: false
+        default: 0
+        type: number
   # Workflow edits run contract tests; live inventory is scheduled or explicit.
   push:
     branches: [main]
@@ -429,3 +434,75 @@ jobs:
             bash tools/llm/drive-transfer.sh keep-if-complete
           fi
           bash tools/llm/drive-transfer.sh prune
+
+  followup:
+    needs: [contract, inventory, kaggle_primary, adc_primary, adc_v2, adc_v3, finish, discard]
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.retry_attempt > 0)) &&
+      (needs.contract.result == 'failure' || needs.inventory.result == 'failure' ||
+       needs.kaggle_primary.result == 'failure' || needs.adc_primary.result == 'failure' ||
+       needs.adc_v2.result == 'failure' || needs.adc_v3.result == 'failure' ||
+       needs.finish.result == 'failure' || needs.discard.result == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Classify failure and request bounded recovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTEMPT: ${{ inputs.retry_attempt || 0 }}
+          CONTRACT: ${{ needs.contract.result }}
+          INVENTORY: ${{ needs.inventory.result }}
+          PENDING: ${{ needs.inventory.outputs.pending }}
+          FINISH: ${{ needs.finish.result }}
+          COMMITTED: ${{ needs.finish.outputs.committed }}
+          DISCARD: ${{ needs.discard.result }}
+          KAGGLE: ${{ needs.kaggle_primary.result }}
+          ADC1: ${{ needs.adc_primary.result }}
+          ADC2: ${{ needs.adc_v2.result }}
+          ADC3: ${{ needs.adc_v3.result }}
+          EXHAUSTED: ${{ needs.adc_v3.outputs.availability == 'retry' }}
+          VERIFIED: ${{ needs.inventory.outputs.recovered == 'true' || needs.kaggle_primary.outputs.availability == 'allocated' || needs.adc_primary.outputs.availability == 'allocated' || needs.adc_v2.outputs.availability == 'allocated' || needs.adc_v3.outputs.availability == 'allocated' }}
+        run: |
+          set -euo pipefail
+          stop() {
+            echo "::error::$1"
+            printf '### Automatic translation: manual intervention required\n%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          [[ "$ATTEMPT" =~ ^[0-2]$ ]] || stop "Invalid or exhausted automatic retry counter."
+          [[ "$ATTEMPT" -lt 2 ]] || stop "Automatic recovery exhausted (initial run and two follow-ups)."
+          [[ "$CONTRACT" == success ]] || stop "Contract checks failed; automatic retry is unsafe."
+          [[ "$DISCARD" == success ]] || stop "Private data cleanup not confirmed; no automatic retry."
+          for worker in "$KAGGLE" "$ADC1" "$ADC2" "$ADC3"; do
+            [[ "$worker" == success || "$worker" == skipped ]] || stop "Worker failed without a confirmed safe outcome; no new GPU allocation."
+          done
+          recover=""
+          if [[ "$INVENTORY" == failure ]]; then
+            # No GPU worker has run. Only retry known extraction/transfer stages.
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100")
+            jq -e 'any(.jobs[] | select(.name == "inventory") | .steps[]; .conclusion == "failure" and (.name == "Extract current game and wiki changes" or .name == "Restore browser dependencies from release" or .name == "Transfer sealed plan privately" or .name == "Restore rclone dependencies from release"))' <<< "$jobs" >/dev/null || stop "Inventory failed outside a retryable extraction or transfer stage."
+          elif [[ "$FINISH" == failure && "$EXHAUSTED" == true ]]; then
+            # The worker chain reported safe exhaustion; the next run can allocate again.
+            :
+          elif [[ "$FINISH" == failure && "$COMMITTED" == true ]]; then
+            # Existing candidate branch is recovered by the inventory gate.
+            recover="$GITHUB_RUN_ID"
+          elif [[ "$FINISH" == failure && "$VERIFIED" == true && "$PENDING" != 0 && -n "$PENDING" ]]; then
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100")
+            jq -e 'any(.jobs[] | select(.name == "finish") | .steps[]; .conclusion == "failure" and (.name == "Open candidate update pull request" or .name == "Download private sealed plan" or .name == "Download private verified results" or .name == "Restore rclone dependencies from release"))' <<< "$jobs" >/dev/null || stop "Verified result failed validation or integration; no automatic retry."
+            # Existing recovery checks refuse stale/incompatible input.
+            recover="$GITHUB_RUN_ID"
+          else
+            stop "Failure is not safely retryable; see the failed job."
+          fi
+          # Do not displace a pending production run in the existing concurrency group.
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=main&per_page=100")
+          if jq -e --argjson id "$GITHUB_RUN_ID" 'any(.workflow_runs[]; .id != $id and .path == ".github/workflows/auto-translate.yml" and (.status == "queued" or .status == "pending" or .status == "waiting" or .status == "requested") and (.event == "schedule" or .event == "workflow_dispatch" or .event == "push"))' <<< "$runs" >/dev/null; then
+            stop "Another automatic translation run is already queued; no additional dispatch."
+          fi
+          next=$((ATTEMPT + 1))
+          gh workflow run auto-translate.yml --repo "$GITHUB_REPOSITORY" --ref main -f "retry_attempt=$next" -f "recover_run=$recover"
+          printf '### Automatic translation recovery requested\nFollow-up %s of 2; source run %s; sealed recovery: %s\n' "$next" "$GITHUB_RUN_ID" "${recover:-none}" >> "$GITHUB_STEP_SUMMARY"
