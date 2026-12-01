@@ -51,6 +51,16 @@ state_count() {
   while IFS= read -r task; do
     task="${task%/}"
     valid_task "$task" || continue
+    # A successfully registered task always has its state file. An empty
+    # directory left by an interrupted registration is not an active task.
+    # Never infer absence from a failed provider call.
+    if ! rc lsf "$manual_root/$task" --files-only; then
+      count=$((count+1)); continue
+    fi
+    if ! grep -Fxq state.json "$tmp/stdout"; then
+      rc purge "$manual_root/$task"
+      continue
+    fi
     if ! rc copyto "$manual_root/$task/state.json" "$tmp/state.json"; then
       count=$((count+1)); continue
     fi
@@ -67,8 +77,23 @@ except Exception:
 PY
     status=$?
     set -e
-    if [[ "$status" == 0 ]]; then rc purge "$manual_root/$task"
-    else count=$((count+1)); fi
+    if [[ "$status" == 0 ]]; then
+      rc purge "$manual_root/$task"
+    elif [[ "$status" == 2 ]] && rc lsjson "$manual_root/$task/state.json" --stat && python3 - "$tmp/stdout" <<'PY'
+import datetime,json,sys
+try:
+    state=json.load(open(sys.argv[1]))
+    modified=datetime.datetime.fromisoformat(state["ModTime"].replace("Z","+00:00"))
+    sys.exit(0 if datetime.datetime.now(datetime.timezone.utc)-modified>=datetime.timedelta(hours=24) else 1)
+except Exception:
+    sys.exit(1)
+PY
+    then
+      # A corrupt record is fail-closed until its provider timestamp expires.
+      rc purge "$manual_root/$task"
+    else
+      count=$((count+1))
+    fi
   done < "$tmp/tasks"
   printf '%s\n' "$count"
 }
@@ -123,6 +148,11 @@ if sys.argv[6]=="1":
 json.dump({"schema":1,"task":sys.argv[2],"run":sys.argv[3],"actor":sys.argv[4],"updated_at":now.isoformat().replace("+00:00","Z"),"expires_at":expires.isoformat().replace("+00:00","Z")},open(sys.argv[1],"w"),separators=(",",":"))
 PY
     rc copyto "$tmp/state.json" "$manual_root/$kind/state.json"
+    ;;
+  state-orphan-smoke)
+    [[ "${RO_TRANSLATION_STATE_SMOKE:-0}" == 1 ]]
+    valid_task "$kind"
+    rc mkdir "$manual_root/$kind"
     ;;
   state-finish)
     valid_task "$kind"

@@ -125,6 +125,7 @@ jobs:
           test "$(transfer state-count)" = 0
           RO_TRANSLATION_STATE_EXPIRE_SMOKE=1 transfer state-start expired
           transfer state-start active
+          transfer state-orphan-smoke interrupted
           test "$(transfer state-count)" = 1
           # Count again to confirm the expired record was purged.
           test "$(transfer state-count)" = 1

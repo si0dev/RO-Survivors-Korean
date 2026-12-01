@@ -63,6 +63,16 @@ fi
 # GITHUB_TOKEN pushes do not trigger normal push workflows.
 for attempt in 1 2 3; do
   if gh workflow run ci.yml --ref main; then
+    # GitHub may mark the PR merged automatically. Close it if its exact
+    # reviewed head is still open so it cannot block later integrations.
+    after=$(pr_info)
+    if [[ "$(jq -r .state <<< "$after")" == OPEN ]]; then
+      [[ "$(jq -r .headRefOid <<< "$after")" == "$APPROVED_SHA" ]]
+      if ! gh pr close "$CANDIDATE_PR" --comment "The exact reviewed commit was safely fast-forwarded to main."; then
+        [[ "$(pr_info | jq -r .state)" != OPEN ]]
+      fi
+    fi
+    bash tools/llm/drive-transfer.sh delete "" "" "$source_run"
     echo "Reviewed candidate committed; existing deployment CI dispatched."
     exit 0
   fi

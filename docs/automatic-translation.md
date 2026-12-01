@@ -88,3 +88,9 @@ reviewed candidates explicitly request sealed recovery, not fresh extraction.
 Draft status is a procedural guard, not a repository-wide restriction: owners
 with permission to change PR state or push directly can bypass it. Repository
 branch protection/rulesets are necessary to enforce restrictions on those paths.
+
+A registration that never uploaded its state file is removed after Drive
+confirms the file is absent. Provider errors block finalization rather than
+being interpreted as absence; malformed state can be removed only after its
+provider modification time expires. After reviewed publication is queued,
+the exact committed candidate's encrypted transfer is removed.
