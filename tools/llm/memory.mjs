@@ -7,10 +7,14 @@ export const candidates=[
  'Ore Discovery','Hindsight','Affixes','Haste','Flee','Discovery','Sword Dance','Sand Attack','Spear Quicken','Peco Peco','Peco','Unhealed Wound','Caltrops','Caltrop','Mage','Wizard','Deity','Talent','Talents','Epic','Legendary','Crit','Critical','Critical Hit','Area','Freeze','Frozen','Sleep','Stun','Cast Speed','Cast Time','Cooldown','Zeny','EXP','Gear','Boss','Job','Skill','Skills','ATK','MATK','HP','SP','STR','AGI','VIT','INT','DEX','LUK'
 ];
 export function buildMemory(entries,decisions={}){
- const exact=new Map(),labels=new Map();
+ const exact=new Map(),labels=new Map(),stableLabels=new Map();
  for(const [id,r] of Object.entries(entries)){
   if(!r||typeof r.ko!=='string'||!r.ko||!r.sourceHash)continue;
   const set=exact.get(r.sourceHash)??new Set();set.add(r.ko);exact.set(r.sourceHash,set);
+  // Explicit stable UI labels may be shared with wiki labels; ambiguous names and descriptions may not.
+  if(decisions[id]?.type==='fixed'&&decisions[id]?.reason==='stable-label'&&!r.placeholders?.length){
+   const set=stableLabels.get(r.sourceHash)??new Set();set.add(r.ko);stableLabels.set(r.sourceHash,set);
+  }
   // Only short approved labels, never descriptions or placeholder templates.
   if((decisions[id]?.type==='fixed'||r.ko.length<=24)&&!r.placeholders?.length&&!/[\r\n]/.test(r.ko)&&r.ko.length<=24){
    const l=labels.get(r.sourceHash)??new Set();l.add(r.ko);labels.set(r.sourceHash,l);
@@ -26,6 +30,11 @@ export function buildMemory(entries,decisions={}){
    return r?.sourceHash===h&&typeof r.ko==='string'&&r.ko.trim()?r.ko:null;
   }
   return unique(exact,h);
+ }
+ function lookupReusable(source,kind){
+  if(!['ui','wiki'].includes(kind))return null;
+  const h=hash(source),label=unique(stableLabels,h);
+  return label!==null&&unique(exact,h)===label?label:null;
  }
  function terms(source){
   const result={},ranges=[];
@@ -45,5 +54,5 @@ export function buildMemory(entries,decisions={}){
   }
   return result;
  }
- return {lookup,terms};
+ return {lookup,lookupReusable,terms};
 }
