@@ -161,7 +161,7 @@ PY
     if grep -Fxq "$kind/" "$tmp/stdout"; then rc purge "$manual_root/$kind"; fi
     ;;
   state-count) state_count;;
-  find-deferred)
+  find-deferred|list-retained)
     rc mkdir "$root"
     rc lsf "$root" --dirs-only
     cp "$tmp/stdout" "$tmp/runs"
@@ -171,12 +171,19 @@ PY
       [[ "$candidate" =~ ^[0-9]+$ && "$candidate" != "$GITHUB_RUN_ID" ]] || continue
       rc lsf "$root/$candidate" --recursive --files-only
       if grep -Fxq 'deferred/finalization' "$tmp/stdout" && grep -Fxq 'input/update-plan.enc' "$tmp/stdout" && grep -Fxq 'result/update-result.enc' "$tmp/stdout"; then
-        if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate" > "$tmp/run.json" 2>/dev/null && python3 - "$tmp/run.json" <<'PY'
+        if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate" > "$tmp/run.json" 2>/dev/null && python3 - "$tmp/run.json" "$op" "$GITHUB_REPOSITORY" <<'PY'
 import json,sys
 r=json.load(open(sys.argv[1]))
-sys.exit(0 if r.get("status")=="completed" and r.get("path")==".github/workflows/auto-translate.yml" and r.get("head_branch")=="main" else 1)
+statuses=("completed","in_progress") if sys.argv[2]=="list-retained" else ("completed",)
+sys.exit(0 if r.get("status") in statuses and r.get("path")==".github/workflows/auto-translate.yml" and r.get("head_branch")=="main" and (r.get("head_repository") or {}).get("full_name")==sys.argv[3] else 1)
 PY
         then
+          if [[ "$op" == list-retained ]]; then
+            sha=$(jq -er '.head_sha' "$tmp/run.json")
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            printf '%s\t%s\n' "$candidate" "$sha"
+            continue
+          fi
           prs=$(gh pr list --state all --head "automation/translation-update-$candidate" --json state --jq '.[].state')
           if grep -Fxq MERGED <<< "$prs"; then
             remove_run "$candidate"
@@ -188,7 +195,7 @@ PY
         fi
       fi
     done < <(sort -n "$tmp/runs")
-    printf '%s\n' "$found"
+    if [[ "$op" == find-deferred ]]; then printf '%s\n' "$found"; fi
     ;;
   keep-if-complete)
     rc mkdir "$root"
@@ -233,6 +240,6 @@ PY
     ;;
   *) exit 2;;
 esac
-if [[ "$op" != state-count && "$op" != find-deferred ]]; then
+if [[ "$op" != state-count && "$op" != find-deferred && "$op" != list-retained ]]; then
   echo "Private transfer $op complete"
 fi

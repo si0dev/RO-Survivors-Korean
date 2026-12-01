@@ -3,6 +3,9 @@ import {readFile,writeFile,mkdir,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {seal,unseal} from './live-audit.mjs';
 import {assemble} from './update.mjs';
+import {identify} from '../../src/core.mjs';
+import {execFileSync} from 'node:child_process';
+import {wikiRuntimeKey} from '../wiki-verification-key.mjs';
 const [mode,src,dest,llm]=process.argv.slice(2);
 const read=async(path)=>JSON.parse(await readFile(path,'utf8'));
 const write=async(path,obj)=>writeFile(path,JSON.stringify(obj)+'\n',{mode:0o600});
@@ -47,4 +50,20 @@ else if(mode==='unpack-plan'){
  const verified=await read(join(dest,'verified.json'));
  await assemble(p,verified);
  console.log(p.pending.length-verified.length);
+}else if(mode==='collect-retained'){
+ const p=await read(join(src,'plan.json'));
+ const verified=await read(join(dest,'verified.json'));
+ const work=await assemble(p,verified),retained=await read(llm);
+ if(!Array.isArray(retained))throw Error('INVALID_RETAINED_RESULTS');
+ for(const row of work.rows){
+  const r=await identify(row);
+  if(r.id!==row.id||r.sourceHash!==row.sourceHash)throw Error('INVALID_RETAINED_IDENTITY');
+  if(row.baseline!==undefined)retained.push({id:row.id,sourceHash:row.sourceHash,baseline:row.baseline,ko:row.ko});
+ }
+ await write(llm,retained);
+}else if(mode==='compatible'){
+ if(!/^[a-f0-9]{40}$/.test(src)||!/^[a-f0-9]{40}$/.test(dest))throw Error('INVALID_RECOVERY_SHA');
+ execFileSync('git',['diff','--quiet',src,dest,'--','src/core.mjs','tools/llm/live-audit.mjs']);
+ const key=sha=>wikiRuntimeKey(...['src/browser.mjs','src/session.mjs','package.json'].map(path=>execFileSync('git',['show',sha+':'+path],{encoding:'utf8'})));
+ if(key(src)!==key(dest))throw Error('TRANSLATION_RUNTIME_CHANGED');
 }else throw Error('INVALID_TRANSFER_MODE');

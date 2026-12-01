@@ -6,7 +6,7 @@ import {identify,placeholders,approvedSourceIndex,resolvedRecord,wikiTranslation
 import {loadCatalog,mergeRecords,saveParts} from '../records.mjs';
 import {buildMemory} from './memory.mjs';
 import {translationIssue,untranslatedForeign} from '../translation-quality.mjs';
-import {validatePublication} from '../publish-data.mjs';
+import {validatePublication,preparePublication} from '../publish-data.mjs';
 const read=async p=>JSON.parse(await readFile(p,'utf8'));
 const write=async(p,v)=>writeFile(p,JSON.stringify(v,null,2)+'\n',{mode:0o600});
 const recordHash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -35,13 +35,20 @@ export function advanceReviewState(previous,plan,work){
  }
  return {state:validateReviewState(state),manualReview};
 }
-export async function plan(game,wiki,entries,decisions={},{limit=200,publishedEntries,retired={},reviewHolds={},attempt=null}={}){
+export async function plan(game,wiki,entries,decisions={},{limit=200,publishedEntries,retired={},reviewHolds={},attempt=null,retained=[],publicationRequired=false}={}){
  if(!Number.isSafeInteger(limit)||limit<1)throw Error('INVALID_TRANSLATION_LIMIT');
  validateReviewState(reviewHolds);
  if(attempt!==null&&(typeof attempt!=='string'||!attemptPattern.test(attempt)))throw Error('INVALID_REVIEW_ATTEMPT');
  if(!game.build||game.build!==wiki.build)throw Error('SOURCE_BUILD_MISMATCH');
  const memory=buildMemory(entries,decisions),seen=new Map(),rows=[],pending=[],reused=[],deferred=[];
  const deployment={pending:[],conflicts:[]};
+ if(!Array.isArray(retained))throw Error('INVALID_RETAINED_RESULTS');
+ const retainedById=new Map();
+ for(const item of retained){
+  if(!item||!hashPattern.test(item.id)||!hashPattern.test(item.sourceHash)||typeof item.ko!=='string')throw Error('INVALID_RETAINED_RESULTS');
+  if(!retainedById.has(item.id))retainedById.set(item.id,[]);
+  retainedById.get(item.id).push(item);
+ }
  const managedIndex=approvedSourceIndex(entries),releasedIndex=approvedSourceIndex(publishedEntries??{});
  const managedWiki=wikiTranslationLookup({entries}),releasedWiki=wikiTranslationLookup({entries:publishedEntries??{}});
  function current(row,records,index,wiki){
@@ -88,12 +95,15 @@ export async function plan(game,wiki,entries,decisions={},{limit=200,publishedEn
   if(typeof source!=='string'||!source.trim())throw Error('EMPTY_SOURCE');
   const id=String(rows.length+1);
   const existing=entries[r.id];
-  rows.push({id,record:{kind:r.kind,key:r.key,en:r.en,sourceHash:r.sourceHash,id:r.id,baseline:existing?{recordHash:recordHash(existing)}:null}});
+  const baseline=existing?{recordHash:recordHash(existing)}:null;
+  rows.push({id,record:{kind:r.kind,key:r.key,en:r.en,sourceHash:r.sourceHash,id:r.id,baseline}});
   const exact=memory.lookupReusable(source,r.kind);
   if(retired[r.id]===r.sourceHash){
    deferred.push({id,status:'RETIRED_SOURCE'});
   }else if(publishedEntries!==undefined&&released(r)!==null){
    deferred.push({id,status:'DEPLOYED_SOURCE_CONFLICT'});
+  }else if((retainedById.get(r.id)??[]).some(candidate=>candidate.sourceHash===r.sourceHash&&JSON.stringify(candidate.baseline)===JSON.stringify(baseline)&&!translationIssue(source,candidate.ko,memory.terms(source)))){
+   deferred.push({id,status:'VERIFIED_AWAITING_FINALIZATION'});
   }else if(exact!==null&&!translationIssue(source,exact,memory.terms(source))){
    reused.push({id,ko:exact,status:'APPROVED_MEMORY'});
   }else if(source==='1M'){
@@ -107,7 +117,7 @@ export async function plan(game,wiki,entries,decisions={},{limit=200,publishedEn
    pending.push({id,source,context,terms:memory.terms(source)});
   }
  }
- return {build:game.build,rows,pending,reused,deferred,deployment,diagnostics,attempt};
+ return {build:game.build,rows,pending,reused,deferred,deployment,diagnostics,attempt,needsFinalization:pending.length>0||reused.length>0||publicationRequired};
 }
 export async function assemble(plan,verified){
  const expected=new Set(plan.pending.map(r=>r.id));
@@ -202,13 +212,16 @@ export async function apply(work){
  return approved.length;
 }
 async function main(){
- const [mode,dir,llmdir,publishedDir]=process.argv.slice(2);
+ const [mode,dir,llmdir,publishedDir,retainedPath]=process.argv.slice(2);
  if(mode==='plan'){
-  const catalog=await loadCatalog(),entries=mergeRecords(catalog.base,catalog.extra).entries;
-  const published=publishedDir?await validatePublication({raw:await readFile(join(publishedDir,'ko.json'),'utf8'),manifest:await read(join(publishedDir,'manifest.json'))}):undefined;
+  const catalog=await loadCatalog(),pack=mergeRecords(catalog.base,catalog.extra),entries=pack.entries;
+  const previous=publishedDir?{raw:await readFile(join(publishedDir,'ko.json'),'utf8'),manifest:await read(join(publishedDir,'manifest.json'))}:null;
+  const published=previous?await validatePublication(previous):undefined;
   const publishedEntries=published?.entries;
-  const {retired={},reviewHolds={}}=await read('translations/catalog.json');
-  const p=await plan(await read(join(dir,'game.json')),await read(join(dir,'wiki.json')),entries,catalog.decisions,{limit:Number(process.env.RO_TRANSLATION_LIMIT??'200'),publishedEntries,retired,reviewHolds,attempt:process.env.GITHUB_RUN_ID??null});
+  const {retired={},reviewHolds={},publicationVersionFloor='0.4.0'}=await read('translations/catalog.json');
+  const publicationRequired=previous?(await preparePublication(pack,previous,retired,publicationVersionFloor)).changed:true;
+  const retained=retainedPath?await read(retainedPath):[];
+  const p=await plan(await read(join(dir,'game.json')),await read(join(dir,'wiki.json')),entries,catalog.decisions,{limit:Number(process.env.RO_TRANSLATION_LIMIT??'200'),publishedEntries,retired,reviewHolds,retained,publicationRequired,attempt:process.env.GITHUB_RUN_ID??null});
   p.publishedBuild=published?.gameBuild??null;
   await mkdir(llmdir,{recursive:true,mode:0o700});
   await write(join(dir,'plan.json'),p);

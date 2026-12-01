@@ -228,7 +228,7 @@ jobs:
       pull-requests: write
       actions: read
     outputs:
-      ready: ${{ steps.plan.outcome == 'success' || steps.recover.outcome == 'success' }}
+      ready: ${{ steps.plan.outputs.ready == 'true' || steps.recover.outcome == 'success' }}
       pending: ${{ steps.recover.outputs.pending || steps.plan.outputs.pending }}
       recovered: ${{ steps.recover.outcome == 'success' }}
       recover_run: ${{ steps.mode.outputs.run }}
@@ -282,13 +282,7 @@ jobs:
           git fetch --no-tags origin "$source_sha"
           # Translation data may change while the verified results are waiting.
           # Finalization compares each candidate with the latest catalog.
-          git diff --quiet "$source_sha" "$GITHUB_SHA" -- src/core.mjs tools/llm/live-audit.mjs
-          node --input-type=module -e '
-            import {execFileSync} from "node:child_process";
-            import {wikiRuntimeKey} from "./tools/wiki-verification-key.mjs";
-            const key = sha => wikiRuntimeKey(...["src/browser.mjs","src/session.mjs","package.json"].map(path => execFileSync("git",["show",sha+":"+path],{encoding:"utf8"})));
-            if(key(process.argv[1]) !== key(process.argv[2])) throw Error("TRANSLATION_RUNTIME_CHANGED");
-          ' "$source_sha" "$GITHUB_SHA"
+          node tools/llm/update-transfer.mjs compatible "$source_sha" "$GITHUB_SHA"
           # Decrypt using the source run's authenticated key, then reseal for this run.
           bash tools/llm/drive-transfer.sh get input "$RUNNER_TEMP/translation-input" "$SOURCE_RUN"
           GITHUB_RUN_ID="$SOURCE_RUN" node tools/llm/update-transfer.mjs unpack-plan "$RUNNER_TEMP/translation-input" "$UPDATE_DIR" "$LLM_DIR"
@@ -307,6 +301,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci-dependencies.sh restore browser
+      - name: Collect retained verified identities
+        if: steps.mode.outputs.run == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$UPDATE_DIR"
+          printf '[]\n' > "$UPDATE_DIR/retained.json"
+          tmp=$(mktemp -d "$RUNNER_TEMP/ro-retained.XXXXXX")
+          trap 'rm -rf "$tmp"' EXIT
+          bash tools/llm/drive-transfer.sh list-retained > "$tmp/runs"
+          while IFS=$'\t' read -r source_run source_sha; do
+            [[ -n "$source_run" ]] || continue
+            git fetch --no-tags origin "$source_sha"
+            if ! node tools/llm/update-transfer.mjs compatible "$source_sha" "$GITHUB_SHA"; then
+              echo "Retained run $source_run has incompatible runtime inputs; not reserving its IDs."
+              continue
+            fi
+            rm -rf "$tmp/input" "$tmp/result" "$tmp/plan" "$tmp/llm"
+            bash tools/llm/drive-transfer.sh get input "$tmp/input" "$source_run"
+            bash tools/llm/drive-transfer.sh get result "$tmp/result" "$source_run"
+            GITHUB_RUN_ID="$source_run" node tools/llm/update-transfer.mjs unpack-plan "$tmp/input" "$tmp/plan" "$tmp/llm"
+            GITHUB_RUN_ID="$source_run" node tools/llm/update-transfer.mjs unpack-result "$tmp/result" "$tmp/llm"
+            node tools/llm/update-transfer.mjs collect-retained "$tmp/plan" "$tmp/llm" "$UPDATE_DIR/retained.json"
+          done < "$tmp/runs"
       - name: Extract current game and wiki changes
         id: plan
         if: steps.mode.outputs.run == ''
@@ -321,10 +343,10 @@ jobs:
           git fetch --no-tags --depth=1 origin refs/heads/translation-data
           git show FETCH_HEAD:ko.json > "$UPDATE_DIR/published/ko.json"
           git show FETCH_HEAD:manifest.json > "$UPDATE_DIR/published/manifest.json"
-          node tools/llm/update.mjs plan "$UPDATE_DIR" "$LLM_DIR" "$UPDATE_DIR/published"
+          node tools/llm/update.mjs plan "$UPDATE_DIR" "$LLM_DIR" "$UPDATE_DIR/published" "$UPDATE_DIR/retained.json"
           pending=$(node -p 'require(process.env.LLM_DIR+"/pending.json").length')
           echo "pending=$pending" >> "$GITHUB_OUTPUT"
-          node -e 'const p=require(process.env.UPDATE_DIR+"/plan.json"); if(!/^[0-9a-f]{7,64}$/i.test(p.build))throw Error("Invalid game build"); console.log("build="+p.build); console.log("build_changed="+Boolean(p.publishedBuild&&p.build!==p.publishedBuild))' >> "$GITHUB_OUTPUT"
+          node -e 'const p=require(process.env.UPDATE_DIR+"/plan.json"); if(!/^[0-9a-f]{7,64}$/i.test(p.build))throw Error("Invalid game build"); console.log("build="+p.build); console.log("build_changed="+Boolean(p.publishedBuild&&p.build!==p.publishedBuild)); console.log("ready="+p.needsFinalization)' >> "$GITHUB_OUTPUT"
           echo "Translation candidates requiring model processing: $pending"
       - name: Restore game-update notification marker
         id: game_notice
@@ -352,17 +374,17 @@ jobs:
           path: ${{ runner.temp }}/ro-game-notice
           key: ro-game-notice-v1-${{ steps.plan.outputs.build }}
       - name: Seal immutable production plan
-        if: steps.plan.outcome == 'success'
+        if: steps.plan.outputs.ready == 'true'
         env:
           AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: node tools/llm/update-transfer.mjs pack-plan "$UPDATE_DIR" "$RUNNER_TEMP/translation-input"
       - name: Transfer sealed plan privately
-        if: steps.plan.outcome == 'success' || steps.recover.outcome == 'success'
+        if: steps.plan.outputs.ready == 'true' || steps.recover.outcome == 'success'
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: bash tools/llm/drive-transfer.sh put input "$RUNNER_TEMP/translation-input"
       - name: Seal the result for plans that do not need models
-        if: steps.plan.outcome == 'success' && steps.plan.outputs.pending == '0'
+        if: steps.plan.outputs.ready == 'true' && steps.plan.outputs.pending == '0'
         env:
           AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: |
@@ -370,7 +392,7 @@ jobs:
           printf '[]\n' > "$LLM_DIR/verified.json"
           node tools/llm/update-transfer.mjs pack-result "$LLM_DIR" "$RUNNER_TEMP/translation-result"
       - name: Transfer verified results available without a new GPU session
-        if: success() && (steps.recover.outcome == 'success' || (steps.plan.outcome == 'success' && steps.plan.outputs.pending == '0'))
+        if: success() && (steps.recover.outcome == 'success' || (steps.plan.outputs.ready == 'true' && steps.plan.outputs.pending == '0'))
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: bash tools/llm/drive-transfer.sh put result "$RUNNER_TEMP/translation-result"
