@@ -105,3 +105,15 @@ test('release baseline detects unpublished management data and prevents retransl
  assert.deepEqual(result.rows.map(r=>r.id),[d.id]);
  assert.deepEqual(result.unresolved.map(r=>r.reason).sort(),['DEPLOYED_SOURCE_CONFLICT','RETIRED_SOURCE']);
 });
+
+test('a subsequent plan does not repeat the 150 verified items from a 200-item partial run',async()=>{
+ const rows=await Promise.all(Array.from({length:200},(_,i)=>identify({kind:'ui',key:'resume-'+i,en:'Damage +'+(i+1)})));
+ const game={build:'one',rows},wiki={build:'one',rows:[]};
+ const first=await plan(game,wiki,{});
+ const work=await assemble(first,first.pending.slice(0,150).map((r,i)=>({id:r.id,ko:'피해 +'+(i+1),status:'MODEL_VERIFIED'})));
+ const entries=Object.fromEntries(work.rows.map(r=>[r.id,{sourceHash:r.sourceHash,ko:r.ko,placeholders:[]}]));
+ const next=await plan(game,wiki,entries);
+ assert.equal(work.rows.length,150);
+ assert.equal(next.pending.length,50);
+ assert.deepEqual(next.rows.map(r=>r.record.id),rows.slice(150).map(r=>r.id));
+});
