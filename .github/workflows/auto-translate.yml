@@ -7,7 +7,7 @@ on:
         required: true
         default: translate
         type: choice
-        options: [translate, manual-start, manual-refresh, manual-finish, publish-reviewed]
+        options: [translate, manual-start, manual-refresh, manual-finish, publish-reviewed, drain-deferred]
       manual_task:
         description: 'Unique manual translation task ID (letters, digits, dot, underscore, hyphen)'
         required: false
@@ -71,7 +71,7 @@ jobs:
       - run: |
           python tools/llm/pipeline-test.py -v
           python -m compileall -q tools/llm
-          bash -n tools/llm/workflow.sh tools/llm/drive-transfer.sh tools/llm/finalize-update.sh tools/llm/publish-reviewed.sh
+          bash -n tools/llm/workflow.sh tools/llm/drive-transfer.sh tools/llm/finalize-update.sh tools/llm/publish-reviewed.sh tools/llm/recover-deferred.sh
           bash test/translation-publication.sh
           bash test/colab-adc-failover.sh
           bash test/isolated-adc-worker.sh
@@ -133,7 +133,7 @@ jobs:
           test "$(transfer state-count)" = 0
           echo PRIVATE_TRANSFER_ROUNDTRIP_PASS
   manual_state:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && startsWith(inputs.operation, 'manual-')))
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (startsWith(inputs.operation, 'manual-') || inputs.operation == 'drain-deferred')))
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     concurrency:
@@ -142,12 +142,13 @@ jobs:
     permissions:
       contents: read
       actions: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - name: Validate task-specific state request
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && startsWith(inputs.operation, 'manual-')
         env:
           TASK: ${{ inputs.manual_task }}
         run: '[[ "$TASK" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]]'
@@ -168,14 +169,7 @@ jobs:
             bash tools/llm/drive-transfer.sh state-start "$TASK"
             exit 0
           fi
-          active=$(bash tools/llm/drive-transfer.sh state-count)
-          open=$(gh pr list --state open --base main --json headRefName --jq '[.[] | select(.headRefName | startswith("automation/translation-update"))] | length')
-          if [[ "$active" == 0 && "$open" == 0 ]]; then
-            run=$(bash tools/llm/drive-transfer.sh find-deferred)
-            if [[ -n "$run" ]]; then
-              gh workflow run auto-translate.yml --ref main -f operation=translate -f "recover_run=$run"
-            fi
-          fi
+          bash tools/llm/recover-deferred.sh
   publish_reviewed:
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.operation == 'publish-reviewed' && github.actor == github.repository_owner
     runs-on: ubuntu-24.04
@@ -464,7 +458,7 @@ jobs:
     if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.inventory.result != 'skipped'
     runs-on: ubuntu-24.04
     permissions:
-      actions: read
+      actions: write
       contents: read
     timeout-minutes: 10
     steps:
@@ -507,6 +501,12 @@ jobs:
             fi
           fi
           bash tools/llm/drive-transfer.sh prune
+          # Drain further sealed results after a recovered batch was a no-op.
+          # The existing state job serializes discovery; this never starts a
+          # fresh translation inventory or a GPU.
+          if [[ "$RECOVERED" == true && "$FINISH" == success && "$DEFERRED" != true && "$COMMITTED" != true ]]; then
+            gh workflow run auto-translate.yml --ref main -f operation=drain-deferred
+          fi
 
   followup:
     needs: [contract, inventory, kaggle_primary, adc_primary, adc_v2, adc_v3, finish, discard]

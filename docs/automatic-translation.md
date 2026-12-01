@@ -94,3 +94,9 @@ confirms the file is absent. Provider errors block finalization rather than
 being interpreted as absence; malformed state can be removed only after its
 provider modification time expires. After reviewed publication is queued,
 the exact committed candidate's encrypted transfer is removed.
+
+The last manual task finishing also closes automatic candidate PRs whose
+parent no longer matches main, after confirming the candidate SHA and source
+run. A sealed recovery then creates a fresh candidate for review. Successful
+reviewed publication and recovered no-op batches request the existing state
+job to drain further sealed results; they do not start a fresh daily scan.

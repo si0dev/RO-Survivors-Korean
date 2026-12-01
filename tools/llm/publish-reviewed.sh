@@ -74,6 +74,8 @@ for attempt in 1 2 3; do
     fi
     bash tools/llm/drive-transfer.sh delete "" "" "$source_run"
     echo "Reviewed candidate committed; existing deployment CI dispatched."
+    # The next sealed batch is independent of this reviewed publication.
+    gh workflow run auto-translate.yml --ref main -f operation=drain-deferred
     exit 0
   fi
   sleep 5
