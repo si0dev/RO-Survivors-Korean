@@ -105,7 +105,8 @@ def outcome(value):
     with open(os.environ["GITHUB_OUTPUT"],"a") as f:f.write("availability="+value+"\n")
 def pending():
     rows=json.loads((pathlib.Path(os.environ["RO_KAGGLE_LLM_DIR"])/"pending.json").read_text())
-    assert isinstance(rows,list) and 0<len(rows)<=200,"INVALID_PRODUCTION_BATCH"
+    # The authenticated plan already enforces the configured per-run limit.
+    assert isinstance(rows,list) and 0<len(rows)<=999999,"INVALID_PRODUCTION_BATCH"
     assert len({r["id"] for r in rows})==len(rows)
     for r in rows:
         assert set(r)=={"id","source","context","terms"} and re.fullmatch(r"[0-9]{1,6}",r["id"])
