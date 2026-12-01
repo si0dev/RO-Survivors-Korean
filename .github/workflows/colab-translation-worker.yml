@@ -13,8 +13,6 @@ on:
         required: false
       DRIVE:
         required: true
-      DISCORD_WEBHOOK_URL:
-        required: false
     outputs:
       availability:
         value: ${{ jobs.worker.outputs.availability }}
@@ -114,12 +112,6 @@ jobs:
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.DRIVE }}
         run: bash tools/llm/drive-transfer.sh put result "$RUNNER_TEMP/translation-result"
-      - name: Notify verified translation results
-        if: success() && steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update'
-        continue-on-error: true
-        env:
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-        run: python tools/llm/discord-notify.py review "$RUNNER_TEMP/ro-update-llm/notification-counts.json"
       - name: Release only this worker's Colab and erase credentials
         if: always()
         run: |
