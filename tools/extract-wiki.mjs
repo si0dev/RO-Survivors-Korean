@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {readFile,writeFile} from 'node:fs/promises';
 import {loadRecords} from './records.mjs';
 import {identify} from '../src/core.mjs';
+import {retryWikiScan,wikiFailureCode} from './wiki-scan-retry.mjs';
 
 const origin='https://ro-survivors.com';
 const browser=await chromium.launch({headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
@@ -13,7 +14,8 @@ const all=process.argv.includes('--all');
 const outputIndex=process.argv.indexOf('--output');
 const output=outputIndex===-1?null:process.argv[outputIndex+1];
 if(outputIndex!==-1&&!output)throw Error('Missing wiki output path');
-async function scanWiki(korean=false){
+async function scanWiki(korean=false,mark=()=>{}){
+ mark('page-open');
  const page=await browser.newPage({locale:'en-US'});
  try{
  if(korean){
@@ -50,6 +52,7 @@ async function scanWiki(korean=false){
   await dialog.waitFor({state:'hidden',timeout:10000});
   return true;
  }
+ mark('wiki-entry');
  await button.waitFor({state:'visible',timeout:90000});
  if(korean){
   await dismissNotice();
@@ -89,9 +92,11 @@ async function scanWiki(korean=false){
  await wikiPanel.waitFor({state:'visible',timeout:20000});
  await nav.waitFor({state:'visible',timeout:20000});
  await detail.waitFor({state:'visible',timeout:20000});
+ mark('navigation');
  const names=await nav.evaluate(el=>[...el.querySelectorAll('button[data-sec]')].map(x=>({id:x.dataset.sec,label:x.querySelector('b')?.textContent.trim()}))); 
  if(names.length<20||new Set(names.map(n=>n.id)).size!==names.length||names.some(n=>!n.id||!n.label))throw Error('Incomplete or ambiguous wiki navigation');
  console.log('NAV '+JSON.stringify(privateDetails?names:{categories:names.length}));
+ mark('build');
  const currentBuild=await page.evaluate(async()=>{
   const urls=[...document.scripts].map(x=>x.src).concat(performance.getEntriesByType('resource').map(x=>x.name));
   const url=urls.find(x=>x&&new URL(x).origin===location.origin&&/\/build\/main-[^/]+\.js$/.test(new URL(x).pathname));
@@ -138,7 +143,8 @@ async function scanWiki(korean=false){
  };
  const settle=async()=>{await detail.waitFor({state:'visible'});await page.waitForTimeout(korean?500:180);};
  const covered=[];let tabCount=0;
- for(const {id,label} of names){
+ for(const [category,{id,label}] of names.entries()){
+  mark('category',category+1);
   const item=nav.locator('button[data-sec='+JSON.stringify(id)+']');
   if(await item.count()!==1)throw Error('Missing or ambiguous category: '+label);
   await item.click();await settle();
@@ -146,6 +152,7 @@ async function scanWiki(korean=false){
   const attrs=['data-sjob','data-job','data-pane-tab'];
   async function scan(depth=0,path=[]){
    if(depth>attrs.length)throw Error('Unexpected wiki tab nesting');
+   mark('collect',category+1,depth);
    await collect(JSON.stringify([id,...path]));
    for(let k=depth;k<attrs.length;k++){
     const attr=attrs[k];
@@ -155,6 +162,7 @@ async function scanWiki(korean=false){
      const id=JSON.stringify([...path,attr,value]);if(seen.has(id))continue;seen.add(id);
      const t=detail.locator('button['+attr+'='+JSON.stringify(value)+']');
      if(await t.count()!==1)throw Error('Ambiguous wiki tab: '+id);
+     mark('tab',category+1,k+1);
      await t.click();await settle();tabCount++;
      await scan(k+1,[...path,attr,value]);
     }
@@ -165,12 +173,14 @@ async function scanWiki(korean=false){
   console.log('CATEGORY '+JSON.stringify(privateDetails?{label,tabs:seen.size}:{tabs:seen.size}));
   covered.push(label);
  }
+ mark('coverage');
  if(covered.length<20||tabCount<72||(!korean&&source.size<1700))throw Error('Incomplete wiki coverage');
  return {currentBuild,covered,tabCount,source,views};
  }finally{await page.close();}
 }
+const scan=language=>retryWikiScan(language,mark=>scanWiki(language==='ko',mark));
 try{
- const {currentBuild,covered,tabCount,source,views}=await scanWiki();
+ const {currentBuild,covered,tabCount,source,views}=await scan('en');
  const records=await loadRecords();
  const wiki=new Map(Object.values(records.entries).filter(v=>v.scope==='wiki').map(v=>[v.sourceHash,v.ko]));
  const hashes=new Set(),missing=[];
@@ -187,7 +197,7 @@ try{
  }
  else for(const row of missing)console.log('WIKIROW '+JSON.stringify(privateDetails?row:{id:row.id,sourceHash:row.sourceHash}));
  if(verify){
-  const korean=await scanWiki(true);
+  const korean=await scan('ko');
   if(korean.currentBuild!==currentBuild)throw Error('Game updated during wiki verification');
   let checked=0,unchanged=0,failed=0,structure=0;
   const norm=s=>s.trim().replace(/\s+/g,' ');
@@ -212,6 +222,6 @@ try{
  }
 } catch(error) {
  if(privateDetails)throw error;
- console.error('WIKI_EXTRACTION_OR_VERIFICATION_FAILED');
+ console.error('WIKI_EXTRACTION_OR_VERIFICATION_FAILED '+wikiFailureCode(error));
  process.exitCode=1;
 } finally {await browser.close();}

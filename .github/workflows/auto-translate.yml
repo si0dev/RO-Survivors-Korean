@@ -43,9 +43,11 @@ on:
       - '.github/workflows/auto-translate.yml'
       - 'tools/llm/**'
       - 'tools/extract-wiki.mjs'
+      - 'tools/wiki-scan-retry.mjs'
       - 'test/llm-update.test.mjs'
       - 'test/translation-concurrency.test.mjs'
       - 'test/translation-publication.sh'
+      - 'test/wiki-scan-retry.test.mjs'
 permissions:
   contents: read
 jobs:
@@ -75,7 +77,7 @@ jobs:
           bash test/translation-publication.sh
           bash test/colab-adc-failover.sh
           bash test/isolated-adc-worker.sh
-          node --test test/llm-update.test.mjs test/translation-concurrency.test.mjs
+          node --test test/llm-update.test.mjs test/translation-concurrency.test.mjs test/wiki-scan-retry.test.mjs
       - name: Restore rclone for private transfer smoke test
         if: env.VERIFY_PRIVATE_TRANSFER == 'true'
         env:
@@ -173,7 +175,7 @@ jobs:
   publish_reviewed:
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.operation == 'publish-reviewed' && github.actor == github.repository_owner
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     concurrency:
       group: translation-finalize
       queue: max
@@ -370,7 +372,7 @@ jobs:
     needs: [inventory, kaggle_primary, adc_primary, adc_v2, adc_v3]
     if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     concurrency:
       group: translation-finalize
       queue: max

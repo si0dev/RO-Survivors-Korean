@@ -17,6 +17,7 @@ on:
     paths:
       # Separate live verification is reserved for extraction/runtime code changes.
       - 'tools/extract-wiki.mjs'
+      - 'tools/wiki-scan-retry.mjs'
       - 'src/core.mjs'
       - 'src/browser.mjs'
       - 'tools/llm/extract-update.mjs'
@@ -29,6 +30,7 @@ on:
     paths:
       - '.github/workflows/extract-wiki.yml'
       - 'tools/extract-wiki.mjs'
+      - 'tools/wiki-scan-retry.mjs'
       - 'src/core.mjs'
       - 'src/browser.mjs'
       - 'tools/llm/extract-update.mjs'
@@ -146,7 +148,7 @@ jobs:
   extract-wiki:
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'wiki') || github.event_name == 'push' || github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -184,7 +186,7 @@ jobs:
         with:
           path: .wiki-verification
           # UI-only edits and engine version bumps do not invalidate wiki results.
-          key: wiki-verified-v2-${{ steps.build.outputs.id }}-${{ steps.inputs.outputs.hash }}-${{ hashFiles('src/core.mjs', 'src/language-adapter.mjs', 'tools/extract-wiki.mjs', 'tools/records.mjs', 'tools/build.mjs', 'tools/wiki-verification-key.mjs', 'translations/**', '.github/workflows/extract-wiki.yml') }}
+          key: wiki-verified-v2-${{ steps.build.outputs.id }}-${{ steps.inputs.outputs.hash }}-${{ hashFiles('src/core.mjs', 'src/language-adapter.mjs', 'tools/extract-wiki.mjs', 'tools/wiki-scan-retry.mjs', 'tools/records.mjs', 'tools/build.mjs', 'tools/wiki-verification-key.mjs', 'translations/**', '.github/workflows/extract-wiki.yml') }}
       - if: github.event_name == 'workflow_dispatch' || steps.verified.outputs.cache-hit != 'true'
         run: npm run build
       - name: Restore browser dependencies from release
