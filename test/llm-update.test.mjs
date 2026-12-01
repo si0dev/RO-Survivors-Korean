@@ -137,6 +137,10 @@ test('provider handoff processes only missing IDs and preserves earlier verified
   await writeFile(join(input,'plan.json'),JSON.stringify(p));
   await writeFile(join(llm,'verified.json'),JSON.stringify([first,rejected]));
   ok('pack-result',llm,sealed);
+  const retained=join(dir,'retained.json');
+  await writeFile(retained,'[]');
+  ok('collect-retained',input,llm,retained);
+  assert.deepEqual(JSON.parse(await readFile(retained,'utf8')),[{id:sources[0].id,sourceHash:sources[0].sourceHash,baseline:null,ko:'피해 +1'},{id:sources[1].id,sourceHash:sources[1].sourceHash,baseline:null,status:'REVIEW_REQUIRED'}]);
   ok('prepare-resume',sealed,input,llm);
   assert.deepEqual(JSON.parse(await readFile(join(llm,'pending.json'),'utf8')),[p.pending[2]]);
   await writeFile(join(llm,'verified.json'),JSON.stringify([first]));

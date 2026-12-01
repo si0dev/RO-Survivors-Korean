@@ -231,6 +231,8 @@ async function main(){
   const counts={};
   for(const item of p.diagnostics){counts[item.reason]=(counts[item.reason]??0)+1;console.log('TRANSLATION_DIAGNOSTIC '+JSON.stringify(item));}
   console.log('TRANSLATION_DIAGNOSTIC_COUNTS '+JSON.stringify(counts));
+  const byId=new Map(p.rows.map(r=>[r.id,r.record]));
+  for(const item of p.deferred){const {id,sourceHash}=byId.get(item.id);console.log('TRANSLATION_ROUTING '+JSON.stringify({id,sourceHash,reason:item.status}));}
   console.log('LLM_PLAN '+JSON.stringify({build:p.build,missing:p.rows.length,reused:p.reused.length,pending:p.pending.length,deferred:p.deferred.length,publicationPending:p.deployment.pending.length,publicationConflicts:p.deployment.conflicts.length}));
  }else if(mode==='apply'||mode==='apply-current'){
   const p=await read(join(dir,'plan.json'));
@@ -251,6 +253,7 @@ async function main(){
    }
   }
   await write(join(dir,'summary.json'),{build:work.build,candidates:count,memory:p.reused.length,model:work.rows.filter(r=>r.origin==='MODEL_VERIFIED').length,skipped:work.skipped??[],unresolved:work.unresolved,reviewState:reviewUpdate?.state,manualReview:reviewUpdate?.manualReview??0});
+  for(const {id,sourceHash,reason} of work.unresolved)console.log('LLM_UNRESOLVED '+JSON.stringify({id,sourceHash,reason}));
   console.log('LLM_UPDATE_CANDIDATES='+count+' UNRESOLVED='+work.unresolved.length);
  }else throw Error('UPDATE_MODE');
 }
