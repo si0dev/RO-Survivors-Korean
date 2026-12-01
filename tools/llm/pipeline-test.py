@@ -1,4 +1,4 @@
-import importlib.util,json,os,pathlib,re,tempfile,types,unittest
+import importlib.util,json,os,pathlib,re,signal,sys,tempfile,types,unittest
 from unittest.mock import patch
 ROOT=pathlib.Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location("pipeline",ROOT/"pipeline.py")
@@ -58,4 +58,39 @@ class Contract(unittest.TestCase):
                 p.run(tmp,"test","verify")
             self.assertEqual(json.loads((tmp/"verified.json").read_text()),[{"id":"1","ko":"피해량 +2","status":"MODEL_VERIFIED"}])
             self.assertEqual(json.loads((tmp/"notification-counts.json").read_text())["total"],2)
+    def test_kaggle_checkpoint_survives_transport_failure(self):
+        # External SDK and kernel are test adapters; exercise the real worker's
+        # execute, report verification and atomic result file.
+        names={"kagglesdk.kernels.types.kernels_api_service":("ApiGetKernelRequest","ApiCreateKernelSessionRequest","ApiCancelKernelSessionRequest"),
+               "kagglesdk.common.types.operations_service":("GetOperationRequest",),
+               "kaggle.api.kaggle_api_extended":("KaggleApi",)}
+        modules={}
+        for name,attrs in names.items():
+            module=types.ModuleType(name)
+            for attr in attrs:setattr(module,attr,object)
+            modules[name]=module
+        rows=[{"id":str(i),"source":"Damage +2","context":"game","terms":{}} for i in (1,2)]
+        first={**rows[0],"draft":"피해 +2","corrected":"피해량 +2","index_status":"COMPLETED","correction_status":"COMPLETED","verdict":{"original":"ACCEPT","corrected":"ACCEPT"},"selection":{"id":"1","ko":"피해량 +2","status":"MODEL_VERIFIED"}}
+        copies=[{"key":k,"bytes":10,"sha256":k} for k in ("index","correct","verify")]
+        assets=[{"assets":[{"kind":"model","key":c["key"],"size":c["bytes"],"sha256":c["sha256"]} for c in copies]}]
+        report={"kind":"production_translation","run_id":"123","input_count":2,"rows":[first],"copies":copies,
+                "models":[{"gpu":0,"offloaded_layers":["1","1"]},{"gpu":1,"offloaded_layers":["1","1"]},{"gpu":"0+1","offloaded_layers":["1","1"],"split":"60,40","vram_by_gpu_mib":{"0":1,"1":1}}],
+                "verified":1,"complete":False}
+        class Kernel:
+            def __init__(self,**kwargs):self.calls=0
+            def start(self,**kwargs):pass
+            def stop(self,**kwargs):pass
+            def execute(self,code,**kwargs):
+                self.calls+=1
+                if self.calls==1:return {"status":"ok","outputs":[{"output_type":"stream","name":"stdout","text":"RO_CHECKPOINT="+json.dumps(report)+"\\n"}]}
+                raise ConnectionError("test disconnect")
+        modules["jupyter_kernel_client"]=types.SimpleNamespace(KernelClient=Kernel)
+        handlers={s:signal.getsignal(s) for s in (signal.SIGINT,signal.SIGTERM)}
+        try:
+            with patch.dict(sys.modules,modules),tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{"RO_KAGGLE_LLM_DIR":d}):
+                worker=p.load("kaggle-worker")
+                worker.execute({"jupyterUrl":"https://example.invalid"},"pass",assets,rows,"123")
+                self.assertEqual(json.loads((pathlib.Path(d)/"verified.json").read_text()),[first["selection"]])
+        finally:
+            for sig,handler in handlers.items():signal.signal(sig,handler)
 if __name__=="__main__":unittest.main()
