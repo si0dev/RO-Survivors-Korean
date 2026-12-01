@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Exercise the actual reviewed-publish shell path against isolated Git repos.
+# Only the external game, Drive and gh services are mocked; git is real.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+for scenario in success manual stale source-changed race; do
+  box="$tmp/$scenario"
+  mkdir -p "$box/bin" "$box/runner"
+  git init -q --bare --initial-branch=main "$box/origin"
+  git clone -q "$box/origin" "$box/work"
+  (
+    cd "$box/work"
+    git config user.name test
+    git config user.email test@example.invalid
+    mkdir -p tools/llm translations
+    printf 'base\n' > translations/fixture.json
+    cat > tools/llm/drive-transfer.sh <<'SH'
+case "$1" in
+  state-count) if [[ "$TEST_MODE" == manual ]]; then echo 1; else echo 0; fi ;;
+  get) mkdir -p "$3" ;;
+  delete) echo "delete $4" >> "$TEST_LOG" ;;
+  *) exit 1 ;;
+esac
+SH
+    cat > tools/llm/update-transfer.mjs <<'JS'
+import {mkdirSync} from 'node:fs';
+for(const p of process.argv.slice(4)) mkdirSync(p,{recursive:true});
+JS
+    cat > tools/llm/extract-update.mjs <<'JS'
+import {writeFileSync} from 'node:fs';
+if(process.argv[2]==='--build-only') console.log('fixture');
+else writeFileSync(process.argv[2],'{}');
+JS
+    cat > tools/extract-wiki.mjs <<'JS'
+import {writeFileSync} from 'node:fs';
+if(process.argv.includes('--output')) writeFileSync(process.argv[3],'{}');
+JS
+    cat > tools/llm/update.mjs <<'JS'
+import {writeFileSync} from 'node:fs';
+writeFileSync('translations/fixture.json',process.env.TEST_MODE==='source-changed'?'changed\n':'reviewed\n');
+writeFileSync(process.env.UPDATE_DIR+'/summary.json','{"build":"fixture"}');
+JS
+    cat > package.json <<'JSON'
+{"scripts":{"test":"node -e \"\"","build":"mkdir -p dist && touch dist/ro-ko.user.js"}}
+JSON
+    printf 'dist/\n' > .gitignore
+    git add .
+    git commit -qm base
+    git push -q origin main
+    base=$(git rev-parse HEAD)
+    git switch -qc automation/translation-update-1
+    printf 'reviewed\n' > translations/fixture.json
+    git commit -qam reviewed
+    approved=$(git rev-parse HEAD)
+    git push -q origin HEAD
+    git switch -q main
+    git switch -qc rival
+    printf 'manual\n' > translations/fixture.json
+    git commit -qam manual
+    rival=$(git rev-parse HEAD)
+    if [[ "$scenario" == stale ]]; then git push -q origin "$rival:refs/heads/main"; fi
+    git switch -q main
+    cat > "$box/bin/gh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1 $2" in
+  "pr view")
+    state=OPEN
+    if [[ -f "$TEST_CLOSED" ]]; then state=CLOSED; fi
+    printf '{"state":"%s","baseRefName":"main","headRefName":"automation/translation-update-1","headRefOid":"%s","isCrossRepository":false}\n' "$state" "$APPROVED_SHA"
+    ;;
+  "api repos/si0dev/RO-Survivors-Korean/actions/runs/1")
+    printf '{"status":"completed","head_branch":"main","head_repository":{"full_name":"si0dev/RO-Survivors-Korean"},"path":".github/workflows/auto-translate.yml"}\n'
+    ;;
+  "auth setup-git")
+    if [[ "$TEST_MODE" == race ]]; then git push -q origin "$TEST_RIVAL:refs/heads/main"; fi
+    ;;
+  "pr close") touch "$TEST_CLOSED"; echo closed >> "$TEST_LOG" ;;
+  "workflow run") printf '%s\n' "$*" >> "$TEST_LOG" ;;
+  *) exit 1 ;;
+esac
+SH
+    chmod +x "$box/bin/gh"
+    export PATH="$box/bin:$PATH" TEST_MODE="$scenario" TEST_RIVAL="$rival" TEST_LOG="$box/log" TEST_CLOSED="$box/closed"
+    export GITHUB_REPOSITORY=si0dev/RO-Survivors-Korean GITHUB_RUN_ID=9 RUNNER_TEMP="$box/runner" CANDIDATE_PR=1 APPROVED_SHA="$approved"
+    : > "$TEST_LOG"
+    if [[ "$scenario" == manual ]]; then
+      if bash "$root/tools/llm/publish-reviewed.sh"; then exit 1; fi
+      test ! -s "$TEST_LOG"
+    else
+      bash "$root/tools/llm/publish-reviewed.sh"
+    fi
+    actual=$(git --git-dir="$box/origin" rev-parse main)
+    case "$scenario" in
+      success)
+        test "$actual" = "$approved"
+        grep -Fq 'workflow run ci.yml --ref main' "$TEST_LOG"
+        grep -Fxq 'delete 1' "$TEST_LOG"
+        ;;
+      stale|race)
+        test "$actual" = "$rival"
+        grep -Fq 'recover_run=1' "$TEST_LOG"
+        ! grep -Fq 'workflow run ci.yml' "$TEST_LOG"
+        ! grep -Fxq 'delete 1' "$TEST_LOG"
+        ;;
+      source-changed)
+        test "$actual" = "$base"
+        grep -Fq 'recover_run=1' "$TEST_LOG"
+        ! grep -Fq 'workflow run ci.yml' "$TEST_LOG"
+        ! grep -Fxq 'delete 1' "$TEST_LOG"
+        ;;
+      manual) test "$actual" = "$base" ;;
+    esac
+    echo "REVIEWED_PUBLICATION_PASS $scenario"
+  )
+done

@@ -16,6 +16,20 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
+      - name: Verify automatic candidate is based on current main
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'automation/translation-update') && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=2 origin "$CANDIDATE" refs/heads/main
+          base=$(git rev-parse "$CANDIDATE^")
+          latest=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [[ "$base" != "$latest" ]]; then
+            echo '::error::Automatic candidate is stale. Reconcile the retained results with current main before merging.'
+            exit 1
+          fi
       - run: npm test
       - name: Verify legacy-to-catalog migration
         shell: bash
@@ -39,7 +53,7 @@ jobs:
       contents: write
     concurrency:
       group: publish-translation-data
-      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -99,4 +113,9 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "Publish Korean patch updates"
+          latest=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [ "$latest" != "$GITHUB_SHA" ]; then
+            echo "Skipping publication because main changed during build."
+            exit 0
+          fi
           git push origin HEAD:refs/heads/translation-data

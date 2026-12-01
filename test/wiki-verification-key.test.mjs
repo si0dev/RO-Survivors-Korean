@@ -31,8 +31,9 @@ test('standalone wiki checks run only for explicit dispatch or relevant code cha
 });
 test('automatic translation owns the sole daily scan and never chains after PR merge or wiki verification',async()=>{
   const auto=await readFile(new URL('../.github/workflows/auto-translate.yml',import.meta.url),'utf8');
+  const finalizer=await readFile(new URL('../tools/llm/finalize-update.sh',import.meta.url),'utf8');
   const triggers=auto.slice(auto.indexOf('\non:'),auto.indexOf('\npermissions:'));
-  assert.deepEqual([...triggers.matchAll(/cron: '([^']+)'/g)].map(m=>m[1]),['30 2 * * *']);
+  assert.deepEqual([...triggers.matchAll(/cron: '([^']+)'/g)].map(m=>m[1]),['0 15 * * *']);
   assert.doesNotMatch(triggers,/^\s+(workflow_run|pull_request_target):/m);
   const inventory=auto.slice(auto.indexOf('  inventory:\n'),auto.indexOf('  kaggle_primary:\n'));
   const guard=inventory.match(/^    if: (.+)$/m)?.[1];
@@ -41,6 +42,6 @@ test('automatic translation owns the sole daily scan and never chains after PR m
   assert.match(guard,/github\.event_name == 'workflow_dispatch'/);
   assert.match(guard,/github\.event_name == 'push' && \(startsWith\(github\.event\.head_commit\.message, 'Recover verified translation:'\) \|\| startsWith\(github\.event\.head_commit\.message, 'Run automatic translation:'\)\)/);
   assert.equal([...inventory.matchAll(/node tools\/extract-wiki\.mjs --output/g)].length,1);
-  assert.match(auto,/node tools\/extract-wiki\.mjs --verify/);
+  assert.match(finalizer,/node tools\/extract-wiki\.mjs --verify/);
   assert.doesNotMatch(auto,/^\s+fi\s+':\(exclude\)/m);
 });

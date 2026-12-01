@@ -13,6 +13,9 @@ jobs:
   worker:
     runs-on: ubuntu-24.04
     timeout-minutes: 100
+    concurrency:
+      group: translation-kaggle-account
+      queue: max
     permissions:
       contents: read
     outputs:

@@ -13,7 +13,7 @@ python() { if [ "$1" = tools/llm/session-check.py ]; then test "$2" = POST; else
 export COLAB_ADC_JSON=mock1
 allocate_single_adc 2
 test "$(cat "$GITHUB_OUTPUT")" = availability=retry
-test "$(wc -l < "$tmp/tried")" = 1
+test "$(awk 'END{print NR}' "$tmp/tried")" = 1
 test ! -e "$tmp/comparison-session"
 : > "$GITHUB_OUTPUT"
 export COLAB_ADC_JSON=mock2
