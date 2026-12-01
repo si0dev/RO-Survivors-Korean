@@ -47,6 +47,12 @@ on:
       - 'test/llm-update.test.mjs'
       - 'test/translation-concurrency.test.mjs'
       - 'test/translation-publication.sh'
+      - 'test/discord-notify-test.py'
+      - 'test/translation-quality.test.mjs'
+      - 'tools/translation-quality.mjs'
+      - 'tools/import.mjs'
+      - '.github/workflows/kaggle-translation-worker.yml'
+      - '.github/workflows/colab-translation-worker.yml'
       - 'test/wiki-scan-retry.test.mjs'
 permissions:
   contents: read
@@ -318,13 +324,33 @@ jobs:
           node tools/llm/update.mjs plan "$UPDATE_DIR" "$LLM_DIR" "$UPDATE_DIR/published"
           pending=$(node -p 'require(process.env.LLM_DIR+"/pending.json").length')
           echo "pending=$pending" >> "$GITHUB_OUTPUT"
+          node -e 'const p=require(process.env.UPDATE_DIR+"/plan.json"); if(!/^[0-9a-f]{7,64}$/i.test(p.build))throw Error("Invalid game build"); console.log("build="+p.build); console.log("build_changed="+Boolean(p.publishedBuild&&p.build!==p.publishedBuild))' >> "$GITHUB_OUTPUT"
           echo "Translation candidates requiring model processing: $pending"
-      - name: Notify newly discovered translation candidates
-        if: steps.plan.outcome == 'success'
+      - name: Restore game-update notification marker
+        id: game_notice
+        if: steps.plan.outcome == 'success' && steps.plan.outputs.build_changed == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/ro-game-notice
+          key: ro-game-notice-v1-${{ steps.plan.outputs.build }}
+      - name: Notify game update once per observed build
+        id: notify_game
+        if: steps.plan.outcome == 'success' && steps.plan.outputs.build_changed == 'true' && steps.game_notice.outputs.cache-hit != 'true'
         continue-on-error: true
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-        run: python3 tools/llm/discord-notify.py inventory "$UPDATE_DIR/plan.json"
+        run: |
+          python3 tools/llm/discord-notify.py inventory "$UPDATE_DIR/plan.json"
+          mkdir -p "$RUNNER_TEMP/ro-game-notice"
+          touch "$RUNNER_TEMP/ro-game-notice/delivered"
+      - name: Save delivered game-update marker
+        if: steps.notify_game.outputs.delivered == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/ro-game-notice
+          key: ro-game-notice-v1-${{ steps.plan.outputs.build }}
       - name: Seal immutable production plan
         if: steps.plan.outcome == 'success'
         env:
@@ -357,7 +383,6 @@ jobs:
     secrets:
       KAGGLE: ${{ secrets.KAGGLE_API_TOKEN }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
-      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
   adc_primary:
     needs: [inventory, kaggle_primary]
     if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.kaggle_primary.result == 'success' && needs.kaggle_primary.outputs.availability == 'retry'
@@ -368,7 +393,6 @@ jobs:
     secrets:
       ADC: ${{ secrets.COLAB_ADC_JSON }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
-      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
   adc_v2:
     needs: [inventory, adc_primary]
     if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.adc_primary.result == 'success' && needs.adc_primary.outputs.availability == 'retry'
@@ -379,7 +403,6 @@ jobs:
     secrets:
       ADC: ${{ secrets.COLAB_ADC_JSON_V2 }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
-      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
   adc_v3:
     needs: [inventory, adc_v2]
     if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.adc_v2.result == 'success' && needs.adc_v2.outputs.availability == 'retry'
@@ -390,7 +413,6 @@ jobs:
     secrets:
       ADC: ${{ secrets.COLAB_ADC_JSON_V3 }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
-      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
   finish:
     needs: [inventory, kaggle_primary, adc_primary, adc_v2, adc_v3]
     if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true'
@@ -402,6 +424,7 @@ jobs:
     permissions:
       contents: write
       actions: write
+      pull-requests: read
     outputs:
       committed: ${{ steps.publish.outputs.committed }}
       retryable: ${{ steps.publish.outputs.retryable }}
@@ -475,6 +498,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.TRANSLATION_UPDATE_TOKEN || github.token }}
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+          RECOVERED: ${{ needs.inventory.outputs.recovered }}
         run: bash tools/llm/finalize-update.sh
       - if: always()
         run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
@@ -591,7 +615,8 @@ jobs:
           # Avoid duplicate retries while another production run is queued.
           runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=main&per_page=100")
           if jq -e --argjson id "$GITHUB_RUN_ID" 'any(.workflow_runs[]; .id != $id and .path == ".github/workflows/auto-translate.yml" and (.status == "queued" or .status == "pending" or .status == "waiting" or .status == "requested") and (.event == "schedule" or .event == "workflow_dispatch" or .event == "push"))' <<< "$runs" >/dev/null; then
-            stop "Another automatic translation run is already queued; no additional dispatch."
+            echo "Another automatic translation run is already queued; no additional dispatch."
+            exit 0
           fi
           next=$((ATTEMPT + 1))
           gh workflow run auto-translate.yml --repo "$GITHUB_REPOSITORY" --ref main -f operation=translate -f "retry_attempt=$next" -f "recover_run=$recover"
@@ -603,7 +628,7 @@ jobs:
       always() && !cancelled() && github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Recover verified translation:') || startsWith(github.event.head_commit.message, 'Run automatic translation:')))) &&
-      contains(needs.*.result, 'failure')
+      contains(needs.*.result, 'failure') && needs.followup.result != 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     continue-on-error: true
