@@ -9,7 +9,8 @@ import {untranslatedForeign} from '../translation-quality.mjs';
 const read=async p=>JSON.parse(await readFile(p,'utf8'));
 const write=async(p,v)=>writeFile(p,JSON.stringify(v,null,2)+'\n',{mode:0o600});
 const recordHash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-export async function plan(game,wiki,entries,decisions={}){
+export async function plan(game,wiki,entries,decisions={},{limit=200}={}){
+ if(!Number.isSafeInteger(limit)||limit<1)throw Error('INVALID_TRANSLATION_LIMIT');
  if(!game.build||game.build!==wiki.build)throw Error('SOURCE_BUILD_MISMATCH');
  const memory=buildMemory(entries,decisions),seen=new Map(),rows=[],pending=[],reused=[],deferred=[];
  for(const row of [...game.rows,...wiki.rows]){
@@ -31,7 +32,7 @@ export async function plan(game,wiki,entries,decisions={}){
    reused.push({id,ko:exact,status:'APPROVED_MEMORY'});
   }else if(source==='1M'){
    deferred.push({id,status:'NUMERIC_SHORTHAND'});
-  }else if(source.length>1200||/[\r\n]/.test(source)||pending.length>=200){
+  }else if(source.length>1200||/[\r\n]/.test(source)||pending.length>=limit){
    deferred.push({id,status:'REVIEW_REQUIRED'});
   }else{
    const context=r.kind==='wiki'?'wiki visible text':r.kind==='news'?'game patch notes':r.kind==='name'?'game item, monster or skill name':'game/talent language table';
@@ -115,7 +116,7 @@ async function main(){
  const [mode,dir,llmdir]=process.argv.slice(2);
  if(mode==='plan'){
   const catalog=await loadCatalog(),entries=mergeRecords(catalog.base,catalog.extra).entries;
-  const p=await plan(await read(join(dir,'game.json')),await read(join(dir,'wiki.json')),entries,catalog.decisions);
+  const p=await plan(await read(join(dir,'game.json')),await read(join(dir,'wiki.json')),entries,catalog.decisions,{limit:Number(process.env.RO_TRANSLATION_LIMIT??'200')});
   await mkdir(llmdir,{recursive:true,mode:0o700});
   await write(join(dir,'plan.json'),p);
   await write(join(llmdir,'pending.json'),p.pending);
