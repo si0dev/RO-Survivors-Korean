@@ -304,6 +304,8 @@ jobs:
       - name: Extract current game and wiki changes
         id: plan
         if: steps.mode.outputs.run == ''
+        env:
+          RO_TRANSLATION_LIMIT: ${{ vars.RO_TRANSLATION_LIMIT || '200' }}
         run: |
           umask 077
           mkdir -p "$UPDATE_DIR" "$LLM_DIR"
