@@ -1,7 +1,7 @@
 import {samePlaceholders} from '../src/core.mjs';
 import {readFileSync} from 'node:fs';
 const glossary=JSON.parse(readFileSync(new URL('./llm/approved-terms.json',import.meta.url),'utf8'));
-const escapeTerm=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\import {samePlaceholders} from '../src/core.mjs';');
+const escapeTerm=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 export function requiredTerms(source,hints={}){
  const names=Object.keys(glossary).sort((a,b)=>b.length-a.length);
  const pattern=new RegExp('(?<![\\p{L}\\p{N}_])(?:'+names.map(escapeTerm).join('|')+')(?![\\p{L}\\p{N}_])','giu');
