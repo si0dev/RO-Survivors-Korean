@@ -65,6 +65,8 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -s "$RO_KAGGLE_LLM_DIR/verified.json" ]]; then
+            remaining=$(node tools/llm/update-transfer.mjs remaining "$RUNNER_TEMP/ro-update" "$RO_KAGGLE_LLM_DIR")
+            echo "remaining=$remaining" >> "$GITHUB_OUTPUT"
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
@@ -101,6 +103,7 @@ jobs:
         if: ${{ !cancelled() && steps.cleanup.outcome == 'success' && steps.probe.outcome == 'success' }}
         env:
           PRESENT: ${{ steps.probe.outputs.present }}
+          REMAINING: ${{ steps.probe.outputs.remaining }}
           UPLOAD: ${{ steps.upload.outcome }}
           TRANSLATE: ${{ steps.translate.outcome }}
           AVAILABILITY: ${{ steps.translate.outputs.availability }}
@@ -108,7 +111,11 @@ jobs:
           set -euo pipefail
           if [[ "$PRESENT" == true ]]; then
             test "$UPLOAD" = success
-            echo "availability=allocated" >> "$GITHUB_OUTPUT"
+            if [[ "$REMAINING" == 0 ]]; then
+              echo "availability=allocated" >> "$GITHUB_OUTPUT"
+            else
+              echo "availability=partial" >> "$GITHUB_OUTPUT"
+            fi
           elif [[ "$TRANSLATE" == failure || "$AVAILABILITY" == retry ]]; then
             echo "No verified result; Kaggle account idle confirmed. Allow Colab fallback."
             echo "availability=retry" >> "$GITHUB_OUTPUT"

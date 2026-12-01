@@ -385,31 +385,34 @@ jobs:
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
   adc_primary:
     needs: [inventory, kaggle_primary]
-    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.kaggle_primary.result == 'success' && needs.kaggle_primary.outputs.availability == 'retry'
+    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.kaggle_primary.result == 'success' && (needs.kaggle_primary.outputs.availability == 'retry' || needs.kaggle_primary.outputs.availability == 'partial')
     uses: ./.github/workflows/colab-translation-worker.yml
     with:
       slot: 1
       mode: update
+      resume: ${{ needs.kaggle_primary.outputs.availability == 'partial' }}
     secrets:
       ADC: ${{ secrets.COLAB_ADC_JSON }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
   adc_v2:
-    needs: [inventory, adc_primary]
-    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.adc_primary.result == 'success' && needs.adc_primary.outputs.availability == 'retry'
+    needs: [inventory, kaggle_primary, adc_primary]
+    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.adc_primary.result == 'success' && (needs.adc_primary.outputs.availability == 'retry' || needs.adc_primary.outputs.availability == 'partial')
     uses: ./.github/workflows/colab-translation-worker.yml
     with:
       slot: 2
       mode: update
+      resume: ${{ needs.kaggle_primary.outputs.availability == 'partial' || needs.adc_primary.outputs.availability == 'partial' }}
     secrets:
       ADC: ${{ secrets.COLAB_ADC_JSON_V2 }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
   adc_v3:
-    needs: [inventory, adc_v2]
-    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.adc_v2.result == 'success' && needs.adc_v2.outputs.availability == 'retry'
+    needs: [inventory, kaggle_primary, adc_primary, adc_v2]
+    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.adc_v2.result == 'success' && (needs.adc_v2.outputs.availability == 'retry' || needs.adc_v2.outputs.availability == 'partial')
     uses: ./.github/workflows/colab-translation-worker.yml
     with:
       slot: 3
       mode: update
+      resume: ${{ needs.kaggle_primary.outputs.availability == 'partial' || needs.adc_primary.outputs.availability == 'partial' || needs.adc_v2.outputs.availability == 'partial' }}
     secrets:
       ADC: ${{ secrets.COLAB_ADC_JSON_V3 }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
@@ -431,7 +434,7 @@ jobs:
       deferred: ${{ steps.gate.outputs.ready == 'false' || steps.publish.outputs.deferred == 'true' }}
     env:
       HAS_PENDING: ${{ needs.inventory.outputs.pending != '0' }}
-      HAS_SELECTED: ${{ needs.inventory.outputs.recovered == 'true' || (needs.kaggle_primary.result == 'success' && needs.kaggle_primary.outputs.availability == 'allocated') || (needs.adc_primary.result == 'success' && needs.adc_primary.outputs.availability == 'allocated') || (needs.adc_v2.result == 'success' && needs.adc_v2.outputs.availability == 'allocated') || (needs.adc_v3.result == 'success' && needs.adc_v3.outputs.availability == 'allocated') }}
+      HAS_SELECTED: ${{ needs.inventory.outputs.recovered == 'true' || (needs.kaggle_primary.result == 'success' && (needs.kaggle_primary.outputs.availability == 'allocated' || needs.kaggle_primary.outputs.availability == 'partial')) || (needs.adc_primary.result == 'success' && (needs.adc_primary.outputs.availability == 'allocated' || needs.adc_primary.outputs.availability == 'partial')) || (needs.adc_v2.result == 'success' && (needs.adc_v2.outputs.availability == 'allocated' || needs.adc_v2.outputs.availability == 'partial')) || (needs.adc_v3.result == 'success' && (needs.adc_v3.outputs.availability == 'allocated' || needs.adc_v3.outputs.availability == 'partial')) }}
     steps:
       - name: Require independently verified results when models were needed
         run: |
@@ -579,7 +582,7 @@ jobs:
           ADC2: ${{ needs.adc_v2.result }}
           ADC3: ${{ needs.adc_v3.result }}
           EXHAUSTED: ${{ needs.adc_v3.outputs.availability == 'retry' }}
-          VERIFIED: ${{ needs.inventory.result == 'success' && (needs.inventory.outputs.pending == '0' || needs.inventory.outputs.recovered == 'true' || needs.kaggle_primary.outputs.availability == 'allocated' || needs.adc_primary.outputs.availability == 'allocated' || needs.adc_v2.outputs.availability == 'allocated' || needs.adc_v3.outputs.availability == 'allocated') }}
+          VERIFIED: ${{ needs.inventory.result == 'success' && (needs.inventory.outputs.pending == '0' || needs.inventory.outputs.recovered == 'true' || (needs.kaggle_primary.outputs.availability == 'allocated' || needs.kaggle_primary.outputs.availability == 'partial') || (needs.adc_primary.outputs.availability == 'allocated' || needs.adc_primary.outputs.availability == 'partial') || (needs.adc_v2.outputs.availability == 'allocated' || needs.adc_v2.outputs.availability == 'partial') || (needs.adc_v3.outputs.availability == 'allocated' || needs.adc_v3.outputs.availability == 'partial')) }}
         run: |
           set -euo pipefail
           stop() {
