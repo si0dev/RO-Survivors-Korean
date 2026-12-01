@@ -1,5 +1,6 @@
 // Ephemeral search index for Kaggle: only live source/approved hash matches.
 // Never persist this index to the repository or add unapproved model candidates.
+import {untranslatedForeign} from '../translation-quality.mjs';
 const tokens=s=>new Set(s.toLowerCase().match(/[a-z0-9]+/g)??[]);
 const locked={
  'Signature':'대표 스킬','Discovery':'아이템 희귀도','Sword Dance':'소드 댄스',
@@ -10,7 +11,7 @@ export function approvedSearch(rows,entries){
  const index=[];
  for(const row of rows){
   const approved=entries[row.id],source=row.en??row.key;
-  if(!approved||approved.sourceHash!==row.sourceHash||typeof approved.ko!=='string'||!approved.ko.trim()||typeof source!=='string'||source.length>500||approved.ko.length>500)continue;
+  if(!approved||approved.sourceHash!==row.sourceHash||typeof approved.ko!=='string'||!approved.ko.trim()||untranslatedForeign(approved.ko).length||typeof source!=='string'||source.length>500||approved.ko.length>500)continue;
   index.push({source,ko:approved.ko,kind:row.kind,tokens:tokens(source)});
  }
  function search(source,kind){

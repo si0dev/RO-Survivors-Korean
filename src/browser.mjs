@@ -1,4 +1,4 @@
-import {extractSnapshot,identify,compare,sha256,validateRecords,wikiTranslationLookup} from './core.mjs';
+import {extractSnapshot,identify,compare,sha256,validateRecords,wikiTranslationLookup,approvedSourceIndex,resolvedRecord} from './core.mjs';
 import {createSession,UPDATE_INTERVAL_MS,TRANSLATION_CHECK_INTERVAL_MS,compareTranslationVersions,ENGINE_UPDATE_LABEL,createEngineUpdate,stateLabel} from './session.mjs';
 import {installLanguageAdapter} from './language-adapter.mjs';
 
@@ -238,12 +238,24 @@ async function gameMain(){
   setSaved(bundleKey,{url,build});
   return {url,build,content,kind};
 }
+export async function collectGameModules(main,read=fetchText){
+  const files=[],seen=new Set(),queue=[main.url];
+  for(const url of queue){
+    if(seen.has(url))continue;
+    if(seen.size>=100)throw Error('Game module traversal limit reached');
+    seen.add(url);
+    const content=url===main.url&&main.content!==undefined?main.content:await read(url);
+    files.push({url,content});
+    // Static imports, dynamic imports and the build's literal lazy-module paths.
+    for(const match of content.matchAll(/["']((?:\.\.?\/|\/build\/)[^"'\s]{1,200}\.m?js(?:\?[^"'\s]*)?)["']/g)){
+      const next=sameOriginBuild(match[1],url);
+      if(next&&!seen.has(next)&&!queue.includes(next))queue.push(next);
+    }
+  }
+  return files;
+}
 export async function sourceSnapshot(main,read=fetchText){
-  const content=main.content??await read(main.url);
-  const imported=[...content.matchAll(/\bfrom\s*["'](\.\/[^"']+\.m?js)["']/g)].map(m=>sameOriginBuild(m[1],main.url)).filter(Boolean);
-  const urls=[...new Set(imported)].filter(url=>url!==main.url);
-  const files=[{url:main.url,content}];
-  for(const url of urls)files.push({url,content:await read(url)});
+  const files=await collectGameModules(main,read);
   // The talent page shares the language table, but does not need the main
   // game's item manifest to translate its labels and descriptions.
   if(main.kind!=='talents'){
@@ -264,7 +276,7 @@ async function scanPack(main,pack){
   try{snapshot=await sourceSnapshot(main);}
   catch(error){
     if(main.kind==='talents'){
-      const fallback=matchingTalentFallback(main,await sha256(JSON.stringify(pack)),getSaved('scan-v7:main'));
+      const fallback=matchingTalentFallback(main,await sha256(JSON.stringify(pack)),getSaved('scan-v8:main'));
       if(fallback)return fallback;
     }
     throw error;
@@ -275,9 +287,11 @@ async function scanPack(main,pack){
 }
 export function buildScanDictionary(rows,historical,pack){
   const byKey=Object.create(null),newsDictionary=Object.create(null),nameDictionary=Object.create(null),english=new Map(),conflicts=new Set();
+  const index=approvedSourceIndex(pack.entries),supplemental=[];
   for(const row of [...rows,...historical]){
-    const record=pack.entries[row.id];
+    const record=resolvedRecord(row,pack.entries,index);
     const ko=record?.sourceHash===row.sourceHash?record.ko:null;
+    if(row.kind==='inline'){if(ko)supplemental.push({row,ko});continue;}
     if(row.kind==='news'){
       if(ko)newsDictionary[row.key]=ko;
       continue;
@@ -291,8 +305,33 @@ export function buildScanDictionary(rows,historical,pack){
     }
   }
   for(const [key,ko] of english)if(!conflicts.has(key)&&!Object.hasOwn(byKey,key))byKey[key]=ko;
+  const aliases=new Map(),ambiguous=new Set();
+  for(const {row,ko} of supplemental)for(const key of [row.key,...(row.aliases??[])]){
+    if(aliases.has(key)&&aliases.get(key)!==ko)ambiguous.add(key);
+    else aliases.set(key,ko);
+  }
+  for(const [key,ko] of aliases)if(!ambiguous.has(key)&&!conflicts.has(key)&&!Object.hasOwn(byKey,key))byKey[key]=ko;
   return {...compare(rows,pack.entries),dictionary:byKey,newsDictionary,nameDictionary};
 }
+export function auditRuntimeDictionary(rows,historical,pack){
+ const built=buildScanDictionary(rows,historical,pack),index=approvedSourceIndex(pack.entries);
+ let checkedPrimary=0,checkedInline=0;
+ const primaryGaps=[],inlineConflicts=[];
+ for(const r of [...rows,...historical]){
+  const approved=resolvedRecord(r,pack.entries,index);
+  if(!approved||approved.sourceHash!==r.sourceHash)continue;
+  const target=r.kind==='news'?built.newsDictionary:r.kind==='name'?built.nameDictionary:built.dictionary;
+  if(r.kind==='inline'){
+   checkedInline++;
+   if(target[r.key]!==approved.ko&&!(r.aliases??[]).some(k=>target[k]===approved.ko))inlineConflicts.push(r.id);
+  }else{
+   checkedPrimary++;
+   if(target[r.key]!==approved.ko)primaryGaps.push(r.id);
+  }
+ }
+ return {checkedPrimary,checkedInline,primaryGaps,inlineConflicts};
+}
+
 export async function startBrowser(embedded,engineVersion){
   if(document.readyState==='loading')await new Promise(resolve=>document.addEventListener('DOMContentLoaded',resolve,{once:true}));
   if(!document.body)return;
@@ -316,7 +355,7 @@ export async function startBrowser(embedded,engineVersion){
       setSaved('translation',{version:embedded.version,hash:await sha256(JSON.stringify(embedded)),pack:embedded});
     }
     const main=await gameMain();
-    const scanKey=main.kind==='talents'?'scan-v7:talents':'scan-v7:main';
+    const scanKey=main.kind==='talents'?'scan-v8:talents':'scan-v8:main';
     let refreshAdapter;
     const applyPack=(pack,result)=>{
       if(!result?.dictionary)throw Error('Translation scan failed');

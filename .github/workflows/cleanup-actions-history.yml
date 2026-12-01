@@ -194,6 +194,16 @@ jobs:
               432839505: ".github/workflows/llm-dependency-cache.yml",
               432836541: ".github/workflows/colab-cache-auth-mock.yml",
               432436840: ".github/workflows/colab-drive-mount-test.yml",
+              434296540: ".github/workflows/kaggle-live-status.yml",
+              434418141: ".github/workflows/kaggle-private-cache.yml",
+              434473760: ".github/workflows/kaggle-local-cache.yml",
+              434574841: ".github/workflows/kaggle-io-benchmark.yml",
+              434604120: ".github/workflows/kaggle-load-benchmark.yml",
+              434700606: ".github/workflows/kaggle-cancel-version11.yml",
+              434725294: ".github/workflows/kaggle-session-api-probe.yml",
+              434788987: ".github/workflows/kaggle-triple-translate.yml",
+              435204932: ".github/workflows/kaggle-replica.yml",
+              435769130: ".github/workflows/temporary-manual-hit-review.yml",
           }
           def api(endpoint, *args):
               return json.loads(subprocess.check_output(["gh", "api", *args, endpoint], text=True))

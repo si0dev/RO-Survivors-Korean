@@ -75,6 +75,75 @@ export function translateStorySpeaker(value,translate){
   const match=/^(.+?)(\s+\([^()]+\))$/.exec(value);
   return match?translate(match[1])+match[2]:value;
 }
+// Pet detail messages interpolate original monster names after localization.
+export function createPetTextTranslator(names,labels={}){
+  const sources=Object.entries(names??{}).filter(([s,k])=>/^[A-Za-z][A-Za-z0-9 .'-]*$/.test(s)&&/[가-힣]/.test(k)&&s!==k).sort((a,b)=>b[0].length-a[0].length);
+  const map=new Map(sources);
+  const escape=s=>s.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g,'\\$&');
+  const re=sources.length?new RegExp('(?<![A-Za-z0-9])(?:'+sources.map(([s])=>escape(s)).join('|')+')(?![A-Za-z0-9])','g'):null;
+  const affinity={Neutral:'보통',Cordial:'친밀함',Loyal:'절친함',Leal:'절친함','무속성':'보통'};
+  return (value,parent)=>{
+    if(typeof value!=='string'||!parent?.closest('#cp-pet-detail'))return value;
+    const s=value.trim();
+    if(parent.matches('b')&&parent.parentElement?.matches('.muted')&&/친밀도|Intimacy|Intimidad/.test(parent.parentElement.textContent??'')&&Object.hasOwn(affinity,s))return value.replace(s,affinity[s]);
+    if(/^\s*·\s*/.test(value))return value.replace(/\b(?:Cordial|Loyal|Leal|Neutral)\b/g,k=>affinity[k]);
+    // Never replace arbitrary text outside the game's known pet description.
+    if(!/[가-힣]/.test(s)||!/(?:드롭|진화|필요합니다|처치|친밀도)/.test(s))return value;
+    let next=re?value.replace(re,k=>map.get(k)):value;
+    // The drop-source field contains a comma-separated list of stage names.
+    if(/드롭/.test(next))next=next.replace(/\(([^()]+)\)(?=\.?$)/g,(all,body)=>'('+body.split(', ').map(k=>labels[k]??k).join(', ')+')');
+    return next;
+  };
+}
+
+
+// Restore only named game-object slots in an approved Korean template.
+// Never guess at player names, chat, numeric values, or unknown fragments.
+export function createComposedTextTranslator(entries,names){
+ const esc=s=>s.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g,'\\$&');
+ const rules=[],seen=new Set();
+ for(const template of Object.values(entries)){
+  if(typeof template!=='string'||seen.has(template)||!/[가-힣]/.test(template))continue;
+  seen.add(template);
+  const parts=template.split(/(\{\w+\})/g),slots=parts.filter((_,i)=>i%2).map(s=>s.slice(1,-1));
+  if(!slots.length||slots.length>8)continue;
+  const typed=new Set(['pet','acc','skill','monster','item','card','stage','where']);
+  if(!slots.some(s=>typed.has(s)))continue;
+  // m is ambiguous in general; only treat it as a name alongside a pet or drop-location slot.
+  const eligible=slots.map(s=>typed.has(s)||s==='m'&&(slots.includes('pet')||slots.includes('where')));
+  const fixed=parts.filter((_,i)=>i%2===0).join('');
+  if(fixed.length<5)continue;
+  rules.push({slots,eligible,parts,re:new RegExp('^'+parts.map((s,i)=>i%2?'(.+?)':esc(s)).join('')+'$','u')});
+ }
+ const name=s=>Object.hasOwn(names,s)?names[s]:s;
+ const stage=s=>Object.hasOwn(entries,s)?entries[s]:name(s);
+ return value=>{
+  if(typeof value!=='string'||!/[가-힣]/.test(value)||!/[A-Za-z]/.test(value))return value;
+  const source=value.trim(),results=new Set();
+  for(const {slots,eligible,parts,re} of rules){
+   const m=re.exec(source);if(!m)continue;
+   const seenSlots=new Map();let valid=true,changed=false;
+   for(let i=0;i<slots.length;i++){
+    const s=slots[i],v=m[i+1];
+    if(seenSlots.has(s)&&seenSlots.get(s)!==v){valid=false;break;}
+    seenSlots.set(s,v);
+   }
+   if(!valid)continue;
+   const next=m.slice(1).map((v,i)=>{
+    if(!eligible[i])return v;
+    const s=slots[i];
+    const k=s==='where'?v.split(', ').map(stage).join(', '):s==='stage'?stage(v):name(v);
+    if(k!==v)changed=true;
+    return k;
+   });
+   if(!changed)continue;
+   // Rebuild from the same full template; never use a global substring replacement.
+   results.add(parts.map((p,i)=>i%2?next[(i-1)/2]:p).join(''));
+  }
+  return results.size===1?value.replace(source,()=>[...results][0]):value;
+ };
+}
+
 export function installLanguageAdapter(entries,engineVersion,newsEntries={},wikiEntries={},nameEntries={}) {
   if (window.__roKoLocal) return;
   const dictionary=new Map(Object.entries(entries));
@@ -83,6 +152,8 @@ export function installLanguageAdapter(entries,engineVersion,newsEntries={},wiki
   const inWiki=el=>!!el?.closest('#wk-nav, #wk-detail, #wk-search, #wk-close');
   const lookup = s => dictionary.get(s);
   let translateGearName=createGearNameTranslator(nameEntries);
+  let translatePetText=createPetTextTranslator(nameEntries,entries);
+  let translateComposed=createComposedTextTranslator(entries,nameEntries);
   // Build reusable rules once rather than for each untranslated string.
   const rules = [
         [/^(Points remaining|Remaining points|Puntos restantes):?\s*(\d+)$/i, m => `남은 포인트: ${m[2]}`],
@@ -205,7 +276,8 @@ export function installLanguageAdapter(entries,engineVersion,newsEntries={},wiki
     const loot = translateLootToast(v,node.parentElement,lookup,translate);
     const gear=isGearNameElement(node.parentElement)?translateGearName(v):v;
     const story = node.parentElement?.id==='story-name' ? translateStorySpeaker(v,translate) : v;
-    const next = story !== v ? story : loot !== v ? loot : gear !== v ? gear : translate(v,!!node.parentElement?.closest('#news-body, #news-tabs'));
+    const translated = story !== v ? story : loot !== v ? loot : gear !== v ? gear : translate(v,!!node.parentElement?.closest('#news-body, #news-tabs'));
+    const next=translatePetText(translateComposed(translated),node.parentElement);
     if (v !== next) { originals.set(node, [v,next]); node.nodeValue = next; }
   }
   function translateAttr(el, key) {
@@ -232,7 +304,7 @@ export function installLanguageAdapter(entries,engineVersion,newsEntries={},wiki
       return;
     }
     const gear=isGearNameElement(el)?translateGearName(value):value;
-    apply(gear!==value?gear:translate(value));
+    apply(translateComposed(gear!==value?gear:translate(value)));
   }
   function walk(root) {
     if (root.nodeType === 3) return translateText(root);
@@ -374,7 +446,7 @@ export function installLanguageAdapter(entries,engineVersion,newsEntries={},wiki
     if(active())restoreDOM();
     dictionary.clear();for(const [key,value] of Object.entries(nextEntries))dictionary.set(key,value);
     newsDictionary.clear();for(const [key,value] of Object.entries(nextNews))newsDictionary.set(key,value);
-    wikiTranslate=nextWikiTranslate;translateGearName=nextGearTranslate;
+    wikiTranslate=nextWikiTranslate;translateGearName=nextGearTranslate;translatePetText=createPetTextTranslator(nextNames,nextEntries);translateComposed=createComposedTextTranslator(nextEntries,nextNames);
     if(active())walk(document);
   };
 }

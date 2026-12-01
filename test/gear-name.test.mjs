@@ -52,3 +52,37 @@ test('all six actual stat affixes are extracted and present in approved records'
     assert.equal(translate('+10 Sword '+en),'+10 '+ko+' 소드');
   }
 });
+
+
+test('pet descriptions translate verified interpolated names without changing other screens',async()=>{
+ const {createPetTextTranslator}=await import('../src/language-adapter.mjs');
+ const tr=createPetTextTranslator({Poring:'포링','Mastering':'마스터링','Poporing':'포포링'},{'Prontera Field':'프론테라 필드'});
+ const pet={closest:s=>s==='#cp-pet-detail',matches:()=>false};
+ const other={closest:()=>false,matches:()=>false};
+ assert.equal(tr('알은 Poring에서 드롭됩니다(Prontera Field).',pet),'알은 포링에서 드롭됩니다(프론테라 필드).');
+ assert.equal(tr('Poring에서 진화: Poring이 절친함 단계이고 Mastering을(를) 5회 처치해야 합니다.',pet),'포링에서 진화: 포링이 절친함 단계이고 마스터링을(를) 5회 처치해야 합니다.');
+ assert.equal(tr('알은 Poporing에서 드롭됩니다.',pet),'알은 포포링에서 드롭됩니다.');
+ assert.equal(tr('알은 Poring에서 드롭됩니다.',other),'알은 Poring에서 드롭됩니다.');
+ assert.equal(tr('PoringXYZ에서 드롭됩니다.',pet),'PoringXYZ에서 드롭됩니다.');
+ assert.equal(tr('· Cordial 750',pet),'· 친밀함 750');
+ const tier={...pet,matches:s=>s==='b',parentElement:{matches:s=>s==='.muted',textContent:'친밀도: 무속성'}};
+ assert.equal(tr('무속성',tier),'보통');
+ assert.equal(tr('무속성',pet),'무속성');
+});
+
+test('approved composed messages localize game-object slots without touching player names',async()=>{
+ const {createComposedTextTranslator}=await import('../src/language-adapter.mjs');
+ const tr=createComposedTextTranslator({
+  'drop':'알은 {m}에서 드롭됩니다({where}).',
+  'evolve':'{pet}에서 진화: {pet}이 절친함 단계이고 {m}을(를) {n}회 처치해야 합니다.',
+  'skill':'{skill} 피해량 +{n}%',
+  'player':'{name} 님이 접속했습니다.',
+  'Prontera Field':'프론테라 필드'
+ },{Poring:'포링',Mastering:'마스터링','Fire Bolt':'화이어 볼트'});
+ assert.equal(tr('알은 Poring에서 드롭됩니다(Prontera Field).'),'알은 포링에서 드롭됩니다(프론테라 필드).');
+ assert.equal(tr('Poring에서 진화: Poring이 절친함 단계이고 Mastering을(를) 5회 처치해야 합니다.'),'포링에서 진화: 포링이 절친함 단계이고 마스터링을(를) 5회 처치해야 합니다.');
+ assert.equal(tr('Fire Bolt 피해량 +10%'),'화이어 볼트 피해량 +10%');
+ assert.equal(tr('Poring 님이 접속했습니다.'),'Poring 님이 접속했습니다.');
+ assert.equal(tr('알은 PoringXYZ에서 드롭됩니다(Unknown).'),'알은 PoringXYZ에서 드롭됩니다(Unknown).');
+ assert.equal(tr('Poring에서 진화: Mastering이 절친함 단계이고 Mastering을(를) 5회 처치해야 합니다.'),'Poring에서 진화: Mastering이 절친함 단계이고 Mastering을(를) 5회 처치해야 합니다.');
+});

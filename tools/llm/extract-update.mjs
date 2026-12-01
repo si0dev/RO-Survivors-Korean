@@ -1,5 +1,5 @@
 import {writeFile} from 'node:fs/promises';
-import {sourceSnapshot,findPageBundle} from '../../src/browser.mjs';
+import {sourceSnapshot,findPageBundle,auditRuntimeDictionary} from '../../src/browser.mjs';
 import {identify,worklist} from '../../src/core.mjs';
 import {loadRecords} from '../records.mjs';
 const origin='https://ro-survivors.com';
@@ -31,13 +31,36 @@ else{
  const snapshots=await Promise.all([sourceSnapshot(main,get),sourceSnapshot(talents,get)]);
  if(snapshots[0].newsScanFailed)throw Error('Latest news extraction failed');
  const unique=new Map();
+ // Beta 0.8.2 is the fully translated historical baseline. Retain the
+ // latest release and every newer historical release, including ones
+ // that were never selected before another game update arrived.
+ const historical=snapshots[0].newsHistory??[];
+ const boundary=historical.findIndex(row=>/^Beta 0\.8\.2 — /.test(row.key));
+ const recent=boundary<0?historical:historical.slice(0,boundary);
  for(const snapshot of snapshots)for(const row of all?[...snapshot.rows,...snapshot.newsHistory]:snapshot.rows){
   const r=await identify(row);
   if(unique.has(r.id)&&unique.get(r.id).sourceHash!==r.sourceHash)throw Error('Conflicting source ID');
   unique.set(r.id,r);
  }
+ if(!all){
+  for(const row of recent){
+   const r=await identify(row);
+   if(unique.has(r.id)&&unique.get(r.id).sourceHash!==r.sourceHash)throw Error('Conflicting historical news ID');
+   unique.set(r.id,r);
+  }
+ }
+ // Production and manual diagnostics share the same expanded sourceSnapshot.
  const records=await loadRecords();
+ for(const [i,snapshot] of snapshots.entries()){
+  const rows=await Promise.all(snapshot.rows.map(identify));
+  const historical=await Promise.all(snapshot.newsHistory.map(identify));
+  const audit=auditRuntimeDictionary(rows,historical,records);
+  console.log('RUNTIME_APPLICATION_AUDIT '+JSON.stringify({page:i===0?'main':'talents',...audit}));
+  if(!audit.checkedPrimary||audit.primaryGaps.length)throw Error('Approved runtime dictionary key missing or mismatched');
+ }
+
  const rows=(all||approvedContext)?[...unique.values()]:(await worklist({rows:[...unique.values()]},records.entries)).filter(r=>r.status!=='translated');
  await writeFile(output,JSON.stringify({build:main.build,rows}),{mode:0o600});
  console.log('GAME_UPDATE_BUILD='+main.build+(all?' ALL_EXTRACTED=':' NEW_OR_CHANGED=')+rows.length);
+ console.log('EXTRACTION_COVERAGE '+JSON.stringify({total:unique.size,inline:[...unique.values()].filter(r=>r.kind==='inline').length,tables:snapshots.map(s=>s.tableCount)}));
 }

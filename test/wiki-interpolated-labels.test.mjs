@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createWikiTranslator,sha256} from '../src/core.mjs';
+import {createWikiTranslator,sha256,wikiTranslationLookup} from '../src/core.mjs';
 
 test('interpolated Korean labels require a verified full wiki hash',async()=>{
   const en='Use the «To chat» button.';
@@ -89,4 +89,17 @@ test('wiki upgrade arrows and untranslated ASCII stat abbreviations retain exact
   assert.equal(await translate('STR +2 · +2 INT'),Object.values(sources)[2]);
   assert.equal(await translate('STR +2 · +2 DEX'),Object.values(sources)[3]);
   assert.equal(await translate('STR +3 · +2 INT'),undefined);
+});
+
+test('verified rendered jeweler hash resolves to the canonical wiki translation',()=>{
+  const source='056a42c9cf0836c857d58c3e0d4a4c3ccdb757daf65e2167ffe457370b48d9df';
+  const rendered='c83b22f103a9c101db381cc43ba7df361f0d118d6aec173b8da23032a894abb6';
+  const pack=ko=>({entries:{jewel:{scope:'wiki',sourceHash:source,ko}}});
+  assert.equal(wikiTranslationLookup(pack('보석상 설명'))[rendered],'보석상 설명');
+  assert.equal(wikiTranslationLookup(pack('수정한 보석상 설명'))[rendered],'수정한 보석상 설명');
+  assert.equal(wikiTranslationLookup({entries:{}})[rendered],undefined);
+  assert.equal(wikiTranslationLookup({entries:{other:{scope:'game',sourceHash:source,ko:'게임'}}})[rendered],undefined);
+  const direct=pack('보석상 설명');
+  direct.entries.exact={scope:'wiki',sourceHash:rendered,ko:'정확한 원문'};
+  assert.equal(wikiTranslationLookup(direct)[rendered],'정확한 원문');
 });

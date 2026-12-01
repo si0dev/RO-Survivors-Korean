@@ -52,7 +52,7 @@ test('Caltrops skill is 칼트롭스 while physical traps and Demoralizing Shout
  assert.equal(pack.entries["29fc24d399c2318b7d303d82cc890cc2a41ba12e5d2ca63f0ecc4e8558a75127"].ko,"하이딩, 쉐도우 스텝 및 칼트롭스: 탈출하고 쓰러지지 않습니다.");
  assert.equal(pack.entries["8f0dec13568c6d53390d2197da00e1ac0d5a30234dc0fd1e6c3e33b9648eab39"].ko,"칼트롭스의 지속시간이 +{0}% 증가합니다.");
  assert.equal(pack.entries["8d7105ccd99655f7454f801c6d5b61653baa9455dfd44b37940b645ce70e0dee"].ko,"쉐도우 스텝이 적 {0}명에게 더 도약합니다(다른 적이 없으면 같은 대상에게 반복). 도약할 때마다 칼트롭스 스킬을 습득하지 않았더라도 도착 지점에 마름쇠 원을 남깁니다. 마지막 도약 후 {2}초 동안 기본 공격이 원래 피해량의 {1}%를 가합니다.");
- assert.equal(pack.entries["8951d5f29caccc2014bf461b1ebdca4acb51603f3248e11cdfb050bc10db4859"].ko,"칼트롭스의 신: 범위가 50% 증가하며, 마름쇠를 밟은 적에게 타격 피해량의 22%에 해당하는 출혈을 부여합니다.");
+ assert.equal(pack.entries["8951d5f29caccc2014bf461b1ebdca4acb51603f3248e11cdfb050bc10db4859"].ko,"칼트롭스의 신: 범위가 50% 증가하며, 마름쇠를 밟은 적에게 적중 피해량의 22%에 해당하는 출혈을 부여합니다.");
  assert.equal(pack.entries["d37157ae96f8b74d0e63d1a6342cf091377a3ba640072f748eaa97d1f5d17d9b"].ko,"칼트롭스");
  assert.equal(pack.entries["3dfdbfcaa99c7b9d75a0a8a2aa42b9a826430a31d778905ae4be17ce7ec3435a"].ko,"칼트롭스의 신");
  assert.equal(pack.entries["a2442f377414758090859e93d24b256a66a18b65ea91a9d946c2262513584ccb"].ko,"사기 저하의 함성");
@@ -97,7 +97,7 @@ test('Approved custom skill names stay consistent throughout the merged data',as
  assert.equal(pack.entries["251936c30c08adbe6a2c0be732a455fe4c304548f28b3a088cf1f62226d63715"].ko,"제니 레인, 노점 개설 및 제니: 돈을 무기로 사용합니다.");
  assert.equal(pack.entries["5f2bf597a5affdf849295e033e1061ab3ea581c6db94db1d6e2da0af1bd93454"].ko,"소드 댄스: 자신을 중심으로 점점 넓어지는 세 차례의 참격을 가합니다. 가까이 있는 적은 세 차례 모두 적중하지만 첫 번째 참격만 전체 피해량을 가하고 나머지는 {0}%의 피해량을 가합니다.");
  assert.equal(pack.entries["a8fd2bc65eb61cdffcee8345507e7da09790aa9e7c8b6be89e127e67fb1a0280"].ko,"포이즌 밤의 독 지속시간이 {0}초 증가합니다.");
- assert.equal(pack.entries["d5780f122054b8724fd7f1d2b226db8965b3c75bdd773961628843fbb835e7a6"].ko,"소드 댄스 타격에 적중한 적은 {1}초 동안 타격 피해량의 {0}%만큼 출혈 피해를 받습니다.");
+ assert.equal(pack.entries["d5780f122054b8724fd7f1d2b226db8965b3c75bdd773961628843fbb835e7a6"].ko,"소드 댄스에 적중한 적은 {1}초 동안 적중 피해량의 {0}%만큼 출혈 피해를 받습니다.");
  assert.equal(pack.entries["f01386ccd5c7e300d76ef63ee6409a15eeabeae02b10378a07a07f1855854ebf"].ko,"매머나이트가 제니 레인 표식이 붙은 적에게 +{0}% 더 큰 피해를 줍니다.");
  assert.equal(pack.entries["a84b3bb225f5f190fe207a4a8ebe9c3cbb75b1654506be25d5a97482ace88858"].ko,"쉐도우 스텝");
  assert.equal(pack.entries["8d7105ccd99655f7454f801c6d5b61653baa9455dfd44b37940b645ce70e0dee"].ko,"쉐도우 스텝이 적 {0}명에게 더 도약합니다(다른 적이 없으면 같은 대상에게 반복). 도약할 때마다 칼트롭스 스킬을 습득하지 않았더라도 도착 지점에 마름쇠 원을 남깁니다. 마지막 도약 후 {2}초 동안 기본 공격이 원래 피해량의 {1}%를 가합니다.");

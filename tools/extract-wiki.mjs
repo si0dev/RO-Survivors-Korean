@@ -202,7 +202,7 @@ try{
     if(actual[position]===norm(expected))continue;
     failed++;
     if(actual[position]===undefined)structure++;
-    console.log('WIKI_APPLY_FAILURE '+JSON.stringify(privateDetails?{view,position,sourceHash:hash,en,expected,actual:actual[position]??null,...(actual[position]===undefined?{nearby:Object.entries(actual).filter(([p])=>p.startsWith(position.split('/').slice(0,-2).join('/')+'/')).slice(0,12)}:{})}:{view,position,sourceHash:hash,missing:actual[position]===undefined}));
+    console.log('WIKI_APPLY_FAILURE '+JSON.stringify(privateDetails?{view,position,sourceHash:hash,en,expected,actual:actual[position]??null,...(actual[position]===undefined?{nearby:Object.entries(actual).filter(([p])=>p.startsWith(position.split('/').slice(0,-2).join('/')+'/')).slice(0,12)}:{})}:{view,position,sourceHash:hash,missing:actual[position]===undefined,actualHash:actual[position]===undefined?null:sha(actual[position]),actualLength:actual[position]?.length??null,sourceLength:en.length,actualHasHangul:/[가-힣]/.test(actual[position]??'')}));
    }
   }
   for(const view of korean.views.keys())if(!views.has(view)){structure++;console.log('WIKI_STRUCTURE '+JSON.stringify({view,reason:'extra view'}));}
