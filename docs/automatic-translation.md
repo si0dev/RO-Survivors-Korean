@@ -1,7 +1,11 @@
 # Automatic translation updates
 
 The daily workflow (00:00 KST) and manual dispatch run on main only. PR contract
-tests use synthetic input and do not allocate production GPU sessions.
+tests use synthetic input and do not allocate production GPU sessions. The
+explicit owner-only `verify-provider-handoff` PR label exercises real GPU
+workers with two synthetic sentences, simulates a transport interruption
+after the first Kaggle checkpoint, and verifies the remaining result through
+Colab. The smoke run never integrates or publishes translation data.
 
 ## Extraction, translation and validation
 
@@ -89,7 +93,10 @@ finalization rather than implying the task is absent.
 Sealed plans and verified results use the existing encrypted private Drive
 transfer area. Deferred results expire after seven days; other failed
 transfer data expires after one day. Successful integration or safe no-op
-removes completed transfer files. Original game files are not permanently
+removes completed transfer files. If an Actions run has been deleted, orphaned
+transfers are removed only after confirmed absence with working repository
+access, known transfer filenames, and a minimum seven-day age for every file.
+Uncertain access or unexpected files prevent deletion. Original game files are not permanently
 published.
 
 Discord reports detected game build changes, actual translation publication
@@ -101,6 +108,8 @@ the existing CI cache mechanism. Newly exhausted per-record quality attempts
 produce an intervention notification.
 
 Routine history retention and merged-branch cleanup retain their schedules.
-Historical test/retired-history operations remain explicit manual maintenance;
-editing the maintenance workflow no longer triggers destructive cleanup.
+Historical test/retired-history operations remain explicit manual maintenance.
+Completed one-time cleanup inventories have been removed; active jobs and
+unmerged branch histories remain protected. Editing the maintenance workflow
+no longer triggers destructive cleanup.
 The experimental Qwen-supervisor branch is not part of the production pipeline.
