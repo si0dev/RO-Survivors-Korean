@@ -124,3 +124,17 @@ test('14 completion cleans temporary data and preserves manual deletion',async()
  assert.match(workflow,/rm -rf "\$RUNNER_TEMP\/translation-input".*"\$RUNNER_TEMP\/ro-update-llm"/);
  assert.match(transfer,/threshold=168/);
 });
+
+test('safe provider exhaustion permits independently reusable translations, but unsafe failures do not',async()=>{
+ const {spawnSync}=await import('node:child_process');
+ const gate=workflow.split('      - name: Require independently verified results when models were needed\n')[1].split('      - uses:',1)[0].split('        run: |\n')[1].split('\n').map(l=>l.slice(10)).join('\n');
+ const run=safe=>spawnSync('bash',['-e','-c',gate],{env:{...process.env,HAS_PENDING:'true',HAS_SELECTED:'false',SAFE_EXHAUSTED:safe},encoding:'utf8'});
+ assert.equal(run('true').status,0);
+ assert.notEqual(run('false').status,0);
+ const [a,b,c]=await Promise.all([{kind:'ui',key:'old',en:'Settings'},{kind:'wiki',key:'Settings',en:'Settings'},{kind:'ui',key:'new',en:'Damage +2'}].map(identify));
+ const p=await plan({build:'one',rows:[a,c]},{build:'one',rows:[b]},{[a.id]:record(a.sourceHash,'설정')},{[a.id]:{type:'fixed',reason:'stable-label'}});
+ assert.equal(p.pending.length,1);
+ const result=await assemble(p,[]);
+ assert.deepEqual(result.rows.map(r=>r.id),[b.id]);
+ assert.equal(result.unresolved[0].reason,'MODEL_INCOMPLETE');
+});

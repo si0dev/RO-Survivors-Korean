@@ -74,6 +74,19 @@ class Contract(unittest.TestCase):
                 self.assertEqual(kernel.report_failure("TEST",raw,lambda:0,lambda *a,**k:None),1)
         self.assertEqual(kernel.report_failure("TEST","Connection was lost",lambda:0,lambda *a,**k:None),75)
 
+    def test_prefetch_only_allows_classified_transport_recovery(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp=pathlib.Path(d)
+            for name in ("Index-Translate-9B-Q6_K","Hy-MT3-7B-Q8_0","Qwen3-14B-Q4_K_M"):
+                (tmp/("bootstrap-"+name+".json")).write_text(json.dumps({k:"test" for k in ("RCLONE_DRIVE_ID","RCLONE_ZIP_SHA","MANIFEST_SHA","CACHE_SPEC")}))
+            real_load=p.load
+            for code in (75,1):
+                kernel=types.SimpleNamespace(invoke=lambda *a,**k:(124,"test failure"),report_failure=lambda *a:code,assignment_count=lambda:0)
+                with patch.object(p,"load",side_effect=lambda name,*args:kernel if name=="kernel" else real_load(name,*args)),patch.dict(os.environ,{"RO_REVIEW_SHARED_ROOT":"/tmp/test","REMOTE_CONFIG":"/tmp/config","RO_LIVE_AUDIT":"0"}):
+                    if code==75:self.assertEqual(p.prefetch(tmp,"test"),75)
+                    else:
+                        with self.assertRaises(RuntimeError):p.prefetch(tmp,"test")
+                self.assertFalse((tmp/"chain-prefetch-ready").exists())
     def test_colab_index_transport_failure_can_continue_in_next_provider(self):
         rows=[{"id":"1","source":"Damage +2","context":"game","terms":{}}]
         with tempfile.TemporaryDirectory() as d:
