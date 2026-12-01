@@ -116,3 +116,108 @@ SH
     echo "REVIEWED_PUBLICATION_PASS $scenario"
   )
 done
+
+# Test the unattended path against a real remote, without real game/Drive access.
+for scenario in success manual policy-change invalid race; do
+  box="$tmp/auto-$scenario"
+  mkdir -p "$box/bin" "$box/runner" "$box/update" "$box/llm"
+  git init -q --bare --initial-branch=main "$box/origin"
+  git clone -q "$box/origin" "$box/work"
+  (
+    cd "$box/work"
+    git config user.name test
+    git config user.email test@example.invalid
+    mkdir -p tools/llm translations
+    printf '{"schema":1,"parts":{"extra":{"version":"1.0.0","gameBuild":"old"}},"retired":{}}\n' > translations/catalog.json
+    printf '{}\n' > translations/common.json
+    printf '{}\n' > translations/game-talents-fixed.json
+    printf 'original\n' > policy.txt
+    printf 'dist/\n' > .gitignore
+    cat > tools/llm/drive-transfer.sh <<'SH'
+case "$1" in
+  state-count) if [[ "$TEST_MODE" == manual ]]; then echo 1; else echo 0; fi ;;
+  *) exit 1 ;;
+esac
+SH
+    cat > tools/llm/extract-update.mjs <<'JS'
+import {writeFileSync} from 'node:fs';
+if(process.argv[2]==='--build-only') console.log('fixture');
+else writeFileSync(process.argv[2],'{}');
+JS
+    cat > tools/extract-wiki.mjs <<'JS'
+import {writeFileSync} from 'node:fs';
+if(process.argv.includes('--output'))writeFileSync(process.argv[3],'{}');
+JS
+    cat > tools/llm/update.mjs <<'JS'
+import {readFileSync,writeFileSync} from 'node:fs';
+if(process.argv[2]!=='apply-current')process.exit(1);
+const path='translations/catalog.json',catalog=JSON.parse(readFileSync(path));
+catalog.parts.extra.version='1.0.1';
+catalog.parts.extra.gameBuild='fixture';
+if(process.env.TEST_MODE==='policy-change')catalog.retired={bad:'bad'};
+writeFileSync(path,JSON.stringify(catalog));
+writeFileSync('translations/game-talents-fixed.json','{"fixture":"검증"}');
+writeFileSync(process.env.UPDATE_DIR+'/summary.json','{"build":"fixture","candidates":1,"memory":0,"model":1,"skipped":[],"unresolved":[]}');
+JS
+    cat > tools/publish-data.mjs <<'JS'
+if(process.env.TEST_MODE==='invalid')process.exit(1);
+console.log('Updated translation 1.0.1');
+JS
+    cat > package.json <<'JSON'
+{"scripts":{"test":"node -e \"\"","build":"mkdir -p dist && touch dist/ro-ko.user.js"}}
+JSON
+    git add .
+    git commit -qm base
+    git push -q origin main
+    base=$(git rev-parse HEAD)
+    git switch -qc translation-data
+    printf '{}\n' > ko.json
+    printf '{}\n' > manifest.json
+    git add ko.json manifest.json
+    git commit -qm release
+    git push -q origin translation-data
+    git switch -q main
+    git switch -qc rival
+    printf 'manual\n' > policy.txt
+    git commit -qam manual
+    rival=$(git rev-parse HEAD)
+    git switch -q main
+    cat > "$box/bin/gh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1 $2" in
+  "pr list") echo 0 ;;
+  "auth setup-git")
+    if [[ "$TEST_MODE" == race && ! -f "$TEST_LOG.raced" ]]; then
+      touch "$TEST_LOG.raced"
+      git push -q origin "$TEST_RIVAL:refs/heads/main"
+    fi ;;
+  "workflow run") printf '%s\n' "$*" >> "$TEST_LOG" ;;
+  *) exit 1 ;;
+esac
+SH
+    chmod +x "$box/bin/gh"
+    export PATH="$box/bin:$PATH" TEST_MODE="$scenario" TEST_RIVAL="$rival" TEST_LOG="$box/log"
+    export GITHUB_REPOSITORY=si0dev/RO-Survivors-Korean GITHUB_RUN_ID=9 RUNNER_TEMP="$box/runner" GITHUB_OUTPUT="$box/output" UPDATE_DIR="$box/update" LLM_DIR="$box/llm"
+    : > "$TEST_LOG"; : > "$GITHUB_OUTPUT"
+    if [[ "$scenario" == policy-change || "$scenario" == invalid ]]; then
+      if bash "$root/tools/llm/finalize-update.sh"; then exit 1; fi
+    else
+      bash "$root/tools/llm/finalize-update.sh"
+    fi
+    actual=$(git --git-dir="$box/origin" rev-parse main)
+    case "$scenario" in
+      success|race)
+        if [[ "$scenario" == race ]]; then parent="$rival"; else parent="$base"; fi
+        test "$(git --git-dir="$box/origin" rev-parse "$actual^")" = "$parent"
+        test "$(git --git-dir="$box/origin" show "$actual:translations/game-talents-fixed.json")" = '{"fixture":"검증"}'
+        grep -Fq 'workflow run ci.yml --ref main' "$TEST_LOG"
+        ;;
+      manual|policy-change|invalid)
+        test "$actual" = "$base"
+        test ! -s "$TEST_LOG"
+        ;;
+    esac
+    echo "AUTOMATIC_PUBLICATION_PASS $scenario"
+  )
+done
