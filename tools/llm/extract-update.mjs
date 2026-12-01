@@ -59,7 +59,7 @@ else{
  }
 
  const rows=all?[...unique.values()]:(await worklist({rows:[...unique.values()]},records.entries)).filter(r=>r.status!=='translated');
- await writeFile(output,JSON.stringify({build:main.build,rows}),{mode:0o600});
+ await writeFile(output,JSON.stringify({build:main.build,rows,observed:[...unique.values()].map(({id,sourceHash,kind})=>({id,sourceHash,kind}))}),{mode:0o600});
  console.log('GAME_UPDATE_BUILD='+main.build+(all?' ALL_EXTRACTED=':' NEW_OR_CHANGED=')+rows.length);
  console.log('EXTRACTION_COVERAGE '+JSON.stringify({total:unique.size,inline:[...unique.values()].filter(r=>r.kind==='inline').length,tables:snapshots.map(s=>s.tableCount)}));
 }
