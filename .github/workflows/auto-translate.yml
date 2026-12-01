@@ -187,8 +187,9 @@ jobs:
           source_sha=$(jq -er .head_sha <<< "$source")
           [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]]
           git fetch --no-tags origin "$source_sha"
-          # Permit only presentation changes classified by the existing runtime key.
-          git diff --quiet "$source_sha" "$GITHUB_SHA" -- . ':(exclude).github/workflows/auto-translate.yml' ':(exclude).github/workflows/extract-wiki.yml' ':(exclude).github/workflows/kaggle-replica.yml' ':(exclude).github/workflows/cleanup-actions-history.yml' ':(exclude)src/browser.mjs' ':(exclude)src/session.mjs' ':(exclude)package.json' ':(exclude)test/update-notice.test.mjs'
+          # Translation data may change while the verified results are waiting.
+          # Finalization compares each candidate with the latest catalog.
+          git diff --quiet "$source_sha" "$GITHUB_SHA" -- src/core.mjs tools/llm/update-transfer.mjs tools/llm/live-audit.mjs
           node --input-type=module -e '
             import {execFileSync} from "node:child_process";
             import {wikiRuntimeKey} from "./tools/wiki-verification-key.mjs";
@@ -202,8 +203,10 @@ jobs:
           if [[ "$pending" != 0 ]]; then
             bash tools/llm/drive-transfer.sh get result "$RUNNER_TEMP/translation-result" "$SOURCE_RUN"
             GITHUB_RUN_ID="$SOURCE_RUN" node tools/llm/update-transfer.mjs unpack-result "$RUNNER_TEMP/translation-result" "$LLM_DIR"
-            node tools/llm/update-transfer.mjs pack-result "$LLM_DIR" "$RUNNER_TEMP/translation-result"
+          else
+            printf '[]\n' > "$LLM_DIR/verified.json"
           fi
+          node tools/llm/update-transfer.mjs pack-result "$LLM_DIR" "$RUNNER_TEMP/translation-result"
           node tools/llm/update-transfer.mjs pack-plan "$UPDATE_DIR" "$RUNNER_TEMP/translation-input"
           echo "pending=$pending" >> "$GITHUB_OUTPUT"
       - name: Restore browser dependencies from release
@@ -233,8 +236,16 @@ jobs:
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: bash tools/llm/drive-transfer.sh put input "$RUNNER_TEMP/translation-input"
-      - name: Transfer recovered verified results privately
-        if: steps.recover.outcome == 'success' && steps.recover.outputs.pending != '0'
+      - name: Seal the result for plans that do not need models
+        if: steps.plan.outcome == 'success' && steps.plan.outputs.pending == '0'
+        env:
+          AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: |
+          umask 077
+          printf '[]\n' > "$LLM_DIR/verified.json"
+          node tools/llm/update-transfer.mjs pack-result "$LLM_DIR" "$RUNNER_TEMP/translation-result"
+      - name: Transfer verified results available without a new GPU session
+        if: success() && (steps.recover.outcome == 'success' || (steps.plan.outcome == 'success' && steps.plan.outputs.pending == '0'))
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: bash tools/llm/drive-transfer.sh put result "$RUNNER_TEMP/translation-result"
@@ -386,21 +397,17 @@ jobs:
           COMMITTED: ${{ needs.finish.outputs.committed }}
           DEFERRED: ${{ needs.finish.outputs.deferred }}
           FINISH: ${{ needs.finish.result }}
-          HAS_PENDING: ${{ needs.inventory.outputs.pending != '0' }}
           RECOVERED: ${{ needs.inventory.outputs.recovered }}
           SOURCE_RUN: ${{ needs.inventory.outputs.recover_run }}
         run: |
           set -euo pipefail
-          # A verified branch is the durable result, even if PR creation failed.
-          if [[ "$COMMITTED" == true || ( "$FINISH" == success && "$DEFERRED" != true ) || "$HAS_PENDING" != true ]]; then
+          # Drop the sealed payload only after a PR was opened or no candidates remained.
+          if [[ "$COMMITTED" == true || ( "$FINISH" == success && "$DEFERRED" != true ) ]]; then
             bash tools/llm/drive-transfer.sh delete
             if [[ "$RECOVERED" == true && -n "$SOURCE_RUN" ]]; then
               bash tools/llm/drive-transfer.sh delete "" "" "$SOURCE_RUN"
             fi
           else
-            if [[ "$DEFERRED" == true ]]; then
-              bash tools/llm/drive-transfer.sh mark-deferred finalization
-            fi
             # Keep only a complete sealed result, for a bounded recovery window.
             bash tools/llm/drive-transfer.sh keep-if-complete
           fi

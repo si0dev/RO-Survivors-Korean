@@ -99,7 +99,11 @@ test('12 abnormal manual task state expires and exact task finish does not clear
 test('13 waiting results do not retain GPU sessions',()=>{
  assert.match(workflow,/finish:\n\s+needs: \[inventory, kaggle_primary, adc_primary, adc_v2, adc_v3\]/);
  assert.match(workflow,/Finalization deferred/);
- assert.match(transfer,/mark-deferred/);
+ const upload=transfer.slice(transfer.indexOf('if [[ "$kind" == result ]]'),transfer.indexOf('state-start)'));
+ assert.ok(upload.indexOf('remote/deferred/finalization')>=0);
+ assert.ok(upload.indexOf('remote/deferred/finalization')<upload.indexOf('rc copyto "$local_dir/$file"'));
+ assert.match(workflow,/Seal the result for plans that do not need models/);
+ assert.ok(finalizer.indexOf('gh pr create')<finalizer.indexOf('output committed true'));
 });
 
 test('14 completion cleans temporary data and preserves manual deletion',async()=>{

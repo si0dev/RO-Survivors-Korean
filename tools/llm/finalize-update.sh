@@ -72,11 +72,11 @@ for attempt in 1 2 3; do
   old=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
   git push --force-with-lease="refs/heads/$branch:$old" origin "HEAD:refs/heads/$branch"
   test "$(git ls-remote origin "refs/heads/$branch" | cut -f1)" = "$(git rev-parse HEAD)"
+  summary=$(node -p 'const s=require(process.env.UPDATE_DIR+"/summary.json"); "Build "+s.build+"; memory "+s.memory+"; model candidates "+s.model+"; conflict/source skips "+s.skipped.length+"; unresolved "+s.unresolved.length')
+  gh pr create --base main --head "$branch" --title "Korean translation update" --body "$summary. Candidates were reconciled with the latest main and live source hashes immediately before publication."
   output deferred false
   output committed true
   output count "$count"
-  summary=$(node -p 'const s=require(process.env.UPDATE_DIR+"/summary.json"); "Build "+s.build+"; memory "+s.memory+"; model candidates "+s.model+"; conflict/source skips "+s.skipped.length+"; unresolved "+s.unresolved.length')
-  gh pr create --base main --head "$branch" --title "Korean translation update" --body "$summary. Candidates were reconciled with the latest main and live source hashes immediately before publication."
   exit 0
 done
 

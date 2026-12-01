@@ -86,6 +86,13 @@ case "$op" in
         rc copy "$local_dir" "$remote/$kind"
         rc check "$local_dir" "$remote/$kind" --download --one-way
       else
+        if [[ "$kind" == result ]]; then
+          # Record recovery eligibility before uploading results. Discovery
+          # still requires both files and a completed GitHub run.
+          mkdir -p "$tmp/deferred"
+          printf '%s\n' finalization > "$tmp/deferred/finalization"
+          rc copyto "$tmp/deferred/finalization" "$remote/deferred/finalization"
+        fi
         rc copyto "$local_dir/$file" "$remote/$kind/$file"
         rc copyto "$remote/$kind/$file" "$tmp/roundtrip"
         cmp -s "$local_dir/$file" "$tmp/roundtrip"
@@ -115,11 +122,6 @@ PY
     if grep -Fxq "$kind/" "$tmp/stdout"; then rc purge "$root/manual-state/$kind"; fi
     ;;
   state-count) state_count;;
-  mark-deferred)
-    mkdir -p "$tmp/deferred"
-    printf '%s\n' "${kind:-finalization}" > "$tmp/deferred/finalization"
-    rc copyto "$tmp/deferred/finalization" "$remote/deferred/finalization"
-    ;;
   find-deferred)
     rc mkdir "$root"
     rc lsf "$root" --dirs-only
