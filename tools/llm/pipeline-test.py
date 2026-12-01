@@ -63,6 +63,27 @@ class Contract(unittest.TestCase):
                 p.run(tmp,"test","verify")
             self.assertEqual(json.loads((tmp/"verified.json").read_text()),[{"id":"1","ko":"피해량 +2","status":"MODEL_VERIFIED"}])
             self.assertEqual(json.loads((tmp/"notification-counts.json").read_text())["total"],2)
+    def test_idle_account_does_not_make_unknown_failure_retryable(self):
+        kernel=p.load("colab-kernel")
+        for raw in ("LLM_INPUT_IDS","MODEL_HASH_MISMATCH","REMOTE_REPORT_UNAVAILABLE","HTTP 403 Forbidden"):
+            with self.subTest(raw=raw):
+                self.assertEqual(kernel.report_failure("TEST",raw,lambda:0,lambda *a,**k:None),1)
+        self.assertEqual(kernel.report_failure("TEST","Connection was lost",lambda:0,lambda *a,**k:None),75)
+
+    def test_colab_index_transport_failure_can_continue_in_next_provider(self):
+        rows=[{"id":"1","source":"Damage +2","context":"game","terms":{}}]
+        with tempfile.TemporaryDirectory() as d:
+            tmp=pathlib.Path(d)
+            (tmp/"pending.json").write_text(json.dumps(rows))
+            (tmp/"bootstrap.json").write_text(json.dumps({k:"test" for k in ("RCLONE_DRIVE_ID","RCLONE_ZIP_SHA","MANIFEST_SHA","CACHE_SPEC")}))
+            (tmp/"chain-prefetch-ready").touch()
+            kernel=types.SimpleNamespace(invoke=lambda *a,**k:(124,"Connection was lost"),report_failure=lambda *a:75,assignment_count=lambda:0)
+            real_load=p.load
+            with patch.object(p,"load",side_effect=lambda name:kernel if name=="colab-kernel" else real_load(name)),patch.dict(os.environ,{"RO_REVIEW_SHARED_ROOT":"/tmp/test","RO_LIVE_AUDIT":"0","RO_AUDIT_REUSE_MODEL":"0"}):
+                with self.assertRaises(p.RecoverableInterruption):
+                    p.run(tmp,"test","index")
+            self.assertFalse((tmp/"verified.json").exists())
+
     def test_kaggle_checkpoint_survives_transport_failure(self):
         # External SDK and kernel are test adapters; exercise the real worker's
         # execute, report verification and atomic result file.
@@ -81,6 +102,7 @@ class Contract(unittest.TestCase):
         report={"kind":"production_translation","run_id":"123","input_count":2,"rows":[first],"copies":copies,
                 "models":[{"gpu":0,"offloaded_layers":["1","1"]},{"gpu":1,"offloaded_layers":["1","1"]},{"gpu":"0+1","offloaded_layers":["1","1"],"split":"60,40","vram_by_gpu_mib":{"0":1,"1":1}}],
                 "verified":1,"complete":False}
+        failure="transport"
         class Kernel:
             def __init__(self,**kwargs):self.calls=0
             def start(self,**kwargs):pass
@@ -88,7 +110,8 @@ class Contract(unittest.TestCase):
             def execute(self,code,**kwargs):
                 self.calls+=1
                 if self.calls==1:return {"status":"ok","outputs":[{"output_type":"stream","name":"stdout","text":"RO_CHECKPOINT="+json.dumps(report)}]}
-                raise ConnectionError("test disconnect")
+                if failure=="transport":raise ConnectionError("test disconnect")
+                return {"status":"error","outputs":[{"output_type":"error","ename":"AssertionError","evalue":"MODEL_HASH_MISMATCH"}]}
         modules["jupyter_kernel_client"]=types.SimpleNamespace(KernelClient=Kernel)
         handlers={s:signal.getsignal(s) for s in (signal.SIGINT,signal.SIGTERM)}
         try:
@@ -96,6 +119,10 @@ class Contract(unittest.TestCase):
                 worker=p.load("kaggle-worker")
                 worker.execute({"jupyterUrl":"https://example.invalid"},"pass",assets,rows,"123")
                 self.assertEqual(json.loads((pathlib.Path(d)/"verified.json").read_text()),[first["selection"]])
+                failure="integrity"
+                with self.assertRaises(RuntimeError):
+                    worker.execute({"jupyterUrl":"https://example.invalid"},"pass",assets,rows,"123")
+                self.assertFalse((pathlib.Path(d)/"verified.json").exists())
         finally:
             for sig,handler in handlers.items():signal.signal(sig,handler)
 if __name__=="__main__":unittest.main()
