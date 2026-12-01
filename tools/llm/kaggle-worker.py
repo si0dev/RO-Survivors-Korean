@@ -116,8 +116,10 @@ def pending():
 def verify_production(report,expected,rows,run_id):
     import pipeline
     assert report["kind"]=="production_translation" and report["run_id"]==run_id
-    assert report["input_count"]==len(report["rows"])==len(rows)
-    assert [r["id"] for r in report["rows"]]==[r["id"] for r in rows]
+    n=len(report["rows"])
+    assert report["input_count"]==len(rows) and 0<n<=len(rows)
+    assert type(report["complete"]) is bool and report["complete"]==(n==len(rows))
+    assert [r["id"] for r in report["rows"]]==[r["id"] for r in rows[:n]]
     assets={a["key"]:a for m in expected for a in m["assets"] if a["kind"]=="model"}
     assert len(report["copies"])==3 and set(c["key"] for c in report["copies"])==set(assets)
     for c in report["copies"]:assert c["bytes"]==assets[c["key"]]["size"] and c["sha256"]==assets[c["key"]]["sha256"]
@@ -137,29 +139,54 @@ def verify_production(report,expected,rows,run_id):
     assert report["verified"]==sum(r["status"]=="MODEL_VERIFIED" for r in selected)
     # The same production policy as Colab: unresolved rows are not imported.
     output=pathlib.Path(os.environ["RO_KAGGLE_LLM_DIR"])/"verified.json"
-    # Only a completely validated batch may become visible to the CI artifact step.
+    # Only independently validated results may become visible to the CI artifact step.
+    if not report["complete"] and not report["verified"]:return
     tmp=output.with_suffix(".tmp")
     tmp.write_text(json.dumps(selected,ensure_ascii=False),encoding="utf-8");tmp.chmod(0o600);tmp.replace(output)
     original=sum(pipeline.choose(raw,{**raw["verdict"],"corrected":"REJECT"})["status"]=="MODEL_VERIFIED" for raw in report["rows"])
     counts={"original":original,"recovered":report["verified"]-original,"verified":report["verified"],"total":len(rows)}
     (output.parent/"notification-counts.json").write_text(json.dumps(counts),encoding="utf-8")
-    log("KAGGLE_PRODUCTION_RESULT",{k:report[k] for k in ("input_count","verified","elapsed_seconds","stage_metrics","status_counts","stage_overlap_seconds")})
+    log("KAGGLE_PRODUCTION_RESULT",{k:report[k] for k in ("input_count","verified","complete","elapsed_seconds","stage_metrics","status_counts","stage_overlap_seconds") if k in report})
 def execute(response,code,expected,rows,run_id):
     from jupyter_kernel_client import KernelClient
     base,token=endpoint(response)
     k=KernelClient(server_url=base,token=token)
     try:
         k.start(name="python3");log("JUPYTER_CONNECTED",True)
-        result=k.execute(code+"\nprint('RO_REPORT='+pathlib.Path('/tmp/ro-kaggle-production-report.json').read_text())",timeout=3600,stop_on_error=True)
-        output="".join("".join(o.get("text",[])) for o in result.get("outputs",[]) if o.get("output_type")=="stream" and o.get("name")=="stdout")
-        for line in output.splitlines():
-            if line.startswith("RO_REPORT="):
-                verify_production(json.loads(line[len("RO_REPORT="):]),expected,rows,run_id);return
-            if line.startswith("{"):
-                try:d=json.loads(line)
-                except ValueError:continue
-                if "test_failed" in d:log("REMOTE_FAILED",d["test_failed"])
-        raise RuntimeError("REMOTE_REPORT_UNAVAILABLE")
+        deadline=time.monotonic()+3600
+        previous=[]
+        output_path=pathlib.Path(os.environ["RO_KAGGLE_LLM_DIR"])/"verified.json"
+        checkpoint="print('RO_CHECKPOINT='+json.dumps(next(RO_CHECKPOINTS),ensure_ascii=False),flush=True)"
+        command=code+"\nRO_CHECKPOINTS=run_translation_benchmark()\n"+checkpoint
+        for _ in range(len(rows)):
+            try:
+                remaining=int(deadline-time.monotonic())
+                if remaining<=0:raise TimeoutError("KAGGLE_DEADLINE")
+                result=k.execute(command,timeout=remaining,stop_on_error=True)
+            except (ConnectionError,TimeoutError):
+                if output_path.exists():
+                    log("KAGGLE_PARTIAL_VERIFICATION",len(previous));return
+                raise
+            output="".join("".join(o.get("text",[])) for o in result.get("outputs",[]) if o.get("output_type")=="stream" and o.get("name")=="stdout")
+            reports=[line[len("RO_CHECKPOINT="):] for line in output.splitlines() if line.startswith("RO_CHECKPOINT=")]
+            if not reports:
+                if output_path.exists():
+                    log("KAGGLE_PARTIAL_VERIFICATION",len(previous));return
+                raise RuntimeError("REMOTE_REPORT_UNAVAILABLE")
+            try:
+                assert len(reports)==1,"AMBIGUOUS_CHECKPOINT"
+                report=json.loads(reports[0])
+                current=report["rows"]
+                assert len(current)>len(previous) and current[:len(previous)]==previous,"CHECKPOINT_CONFLICT"
+                verify_production(report,expected,rows,run_id)
+            except (AssertionError,ValueError,KeyError,TypeError,IndexError):
+                output_path.unlink(missing_ok=True)
+                (output_path.parent/"notification-counts.json").unlink(missing_ok=True)
+                raise
+            previous=current
+            if report["complete"]:return
+            command=checkpoint
+        raise RuntimeError("CHECKPOINT_LIMIT")
     finally:
         try:k.stop(shutdown_kernel=True)
         except Exception:pass
