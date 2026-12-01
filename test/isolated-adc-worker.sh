@@ -29,6 +29,29 @@ node -e 'const assert=require("node:assert/strict");assert.deepEqual(require(pro
 echo "ISOLATED_ADC_WORKER_TESTS_PASS"
 
 
+
+# A lost runtime can already be gone by the time stop is called. The
+# authenticated post-check, not the stop exit code, establishes cleanup.
+(
+  mkdir -p "$tmp"
+  touch "$GOOGLE_APPLICATION_CREDENTIALS"
+  printf '%s\n' ro-translate-42-3 > "$tmp/comparison-session"
+  check() { test "$1" = stop-session; return 1; }
+  python() { test "$1" = tools/llm/session-check.py && test "$2" = POST; }
+  cleanup
+  test ! -e "$tmp"
+)
+(
+  mkdir -p "$tmp"
+  touch "$GOOGLE_APPLICATION_CREDENTIALS"
+  printf '%s\n' ro-translate-42-3 > "$tmp/comparison-session"
+  check() { return 0; }
+  python() { return 1; }
+  if cleanup; then exit 1; fi
+  test ! -e "$tmp"
+)
+echo "COLAB_CLEANUP_RECONCILIATION_PASS"
+
 # Exercise the actual private-transfer retention command against fake external
 # providers. A missing GitHub run is not the same as a failed API request.
 (
