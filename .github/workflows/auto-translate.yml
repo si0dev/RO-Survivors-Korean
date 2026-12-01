@@ -78,6 +78,12 @@ jobs:
           bash test/colab-adc-failover.sh
           bash test/isolated-adc-worker.sh
           node --test test/llm-update.test.mjs test/translation-concurrency.test.mjs test/wiki-scan-retry.test.mjs
+      - name: Verify Discord webhook with an explicit owner request
+        if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'verify-discord-webhook' && github.actor == github.repository_owner && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python tools/llm/discord-notify.py test
       - name: Restore rclone for private transfer smoke test
         if: env.VERIFY_PRIVATE_TRANSFER == 'true'
         env:
@@ -306,6 +312,12 @@ jobs:
           pending=$(node -p 'require(process.env.LLM_DIR+"/pending.json").length')
           echo "pending=$pending" >> "$GITHUB_OUTPUT"
           echo "Translation candidates requiring model processing: $pending"
+      - name: Notify newly discovered translation candidates
+        if: steps.plan.outcome == 'success'
+        continue-on-error: true
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 tools/llm/discord-notify.py inventory "$UPDATE_DIR/plan.json"
       - name: Seal immutable production plan
         if: steps.plan.outcome == 'success'
         env:
@@ -338,6 +350,7 @@ jobs:
     secrets:
       KAGGLE: ${{ secrets.KAGGLE_API_TOKEN }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
   adc_primary:
     needs: [inventory, kaggle_primary]
     if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.kaggle_primary.result == 'success' && needs.kaggle_primary.outputs.availability == 'retry'
@@ -348,6 +361,7 @@ jobs:
     secrets:
       ADC: ${{ secrets.COLAB_ADC_JSON }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
   adc_v2:
     needs: [inventory, adc_primary]
     if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.adc_primary.result == 'success' && needs.adc_primary.outputs.availability == 'retry'
@@ -358,6 +372,7 @@ jobs:
     secrets:
       ADC: ${{ secrets.COLAB_ADC_JSON_V2 }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
   adc_v3:
     needs: [inventory, adc_v2]
     if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.adc_v2.result == 'success' && needs.adc_v2.outputs.availability == 'retry'
@@ -368,6 +383,7 @@ jobs:
     secrets:
       ADC: ${{ secrets.COLAB_ADC_JSON_V3 }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
   finish:
     needs: [inventory, kaggle_primary, adc_primary, adc_v2, adc_v3]
     if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true'
@@ -453,6 +469,16 @@ jobs:
           GH_TOKEN: ${{ secrets.TRANSLATION_UPDATE_TOKEN || github.token }}
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: bash tools/llm/finalize-update.sh
+      - name: Notify candidate pull request
+        if: steps.publish.outputs.committed == 'true'
+        continue-on-error: true
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GH_TOKEN: ${{ github.token }}
+          COUNT: ${{ steps.publish.outputs.count }}
+        run: |
+          pr=$(gh pr view "automation/translation-update-$GITHUB_RUN_ID" --json url --jq .url)
+          python3 tools/llm/discord-notify.py candidate "$COUNT" "$pr"
       - if: always()
         run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
   discard:
@@ -578,3 +604,25 @@ jobs:
           next=$((ATTEMPT + 1))
           gh workflow run auto-translate.yml --repo "$GITHUB_REPOSITORY" --ref main -f operation=translate -f "retry_attempt=$next" -f "recover_run=$recover"
           printf '### Automatic translation recovery requested\nFollow-up %s of 2; source run %s; sealed recovery: %s\n' "$next" "$GITHUB_RUN_ID" "${recover:-none}" >> "$GITHUB_STEP_SUMMARY"
+
+  notify_failure:
+    needs: [contract, manual_state, publish_reviewed, inventory, kaggle_primary, adc_primary, adc_v2, adc_v3, finish, discard, followup]
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Recover verified translation:') || startsWith(github.event.head_commit.message, 'Run automatic translation:')))) &&
+      contains(needs.*.result, 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Notify failed stages
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          mapfile -t failed < <(jq -r 'to_entries[] | select(.value.result == "failure") | .key' <<< "$RESULTS")
+          python3 tools/llm/discord-notify.py failure "${failed[@]}"
