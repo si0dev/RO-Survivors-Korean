@@ -66,6 +66,14 @@ No new approval PR is needed for automatic translation data. The
 `publish-reviewed` operation remains for legacy candidates already awaiting
 owner approval. Open legacy candidates can defer automatic integration.
 
+A manual data deployment compares changed records with the actual released pack
+and independently re-extracts the current game and wiki before publication.
+Unchanged records and management-only edits do not trigger that scan. A stale,
+unobserved or structurally invalid changed record blocks manual publication.
+The local import command prepares management data; publication is the live gate.
+Automatic dispatch is bound to the exact validated main SHA and cannot publish
+an engine update. A failed automatic deployment reports administrator intervention.
+
 Only translation data may be changed automatically. Engine, CI, approved
 terminology and validation policy changes require separate development work.
 Existing installation URLs, data schemas and settings are unchanged.

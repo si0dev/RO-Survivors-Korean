@@ -249,7 +249,7 @@ s=pathlib.Path(sys.argv[1]).read_text()
 block=s.split("      - name: Publish verified translation data and engine\n",1)[1].split("      - name: Notify completed translation publication",1)[0].split("        run: |\n",1)[1]
 pathlib.Path(sys.argv[2]).write_text("\n".join(line[10:] for line in block.splitlines())+"\n")
 PY
-for scenario in automatic stale manual; do
+for scenario in automatic stale manual manual-invalid; do
   box="$tmp/deploy-$scenario"
   mkdir -p "$box"
   git init -q --bare --initial-branch=main "$box/origin"
@@ -258,7 +258,7 @@ for scenario in automatic stale manual; do
     cd "$box/work"
     git config user.name test
     git config user.email test@example.invalid
-    mkdir -p tools
+    mkdir -p tools/llm
     printf 'dist/\n' > .gitignore
     cat > tools/publish-data.mjs <<'JS'
 import {mkdirSync,writeFileSync} from 'node:fs';
@@ -272,6 +272,20 @@ mkdirSync('dist/published',{recursive:true});
 writeFileSync('dist/published/ro-ko.meta.js','new engine metadata');
 writeFileSync('dist/published/ro-ko.user.js','new engine script');
 JS
+    cat > tools/verify-current-records.mjs <<'JS'
+if(process.argv[2]==='changed')console.log('1');
+else if(process.env.TEST_MODE==='manual-invalid')process.exit(1);
+JS
+    printf 'exit 0\n' > tools/ci-dependencies.sh
+    cat > tools/llm/extract-update.mjs <<'JS'
+import {writeFileSync} from 'node:fs';
+if(process.argv[2]==='--build-only')console.log('fixture');
+else writeFileSync(process.argv[2],'{"build":"fixture"}');
+JS
+    cat > tools/extract-wiki.mjs <<'JS'
+import {writeFileSync} from 'node:fs';
+writeFileSync(process.argv[3],'{"build":"fixture"}');
+JS
     git add . && git commit -qm base && git push -q origin main
     export GITHUB_SHA=$(git rev-parse HEAD)
     git switch -qc translation-data
@@ -283,17 +297,21 @@ JS
     git switch -q main
     export GITHUB_OUTPUT="$box/output"
     : > "$GITHUB_OUTPUT"
-    export TRANSLATION_COMMIT=
+    export TRANSLATION_COMMIT= TEST_MODE="$scenario" RUNNER_TEMP="$box"
     case "$scenario" in
       automatic) TRANSLATION_COMMIT="$GITHUB_SHA";;
       stale) TRANSLATION_COMMIT=$(git rev-parse translation-data);;
     esac
-    bash "$tmp/deploy.sh"
+    if [[ "$scenario" == manual-invalid ]]; then
+      if bash "$tmp/deploy.sh"; then exit 1; fi
+    else
+      bash "$tmp/deploy.sh"
+    fi
     engine=$(git --git-dir="$box/origin" show translation-data:ro-ko.user.js)
     data=$(git --git-dir="$box/origin" show translation-data:ko.json)
     case "$scenario" in
       automatic) test "$engine" = 'old engine script'; test "$data" = 'new translation';;
-      stale) test "$engine" = 'old engine script'; test "$data" = 'old translation';;
+      stale|manual-invalid) test "$engine" = 'old engine script'; test "$data" = 'old translation';;
       manual) test "$engine" = 'new engine script'; test "$data" = 'new translation';;
     esac
     echo "DEPLOYMENT_ISOLATION_PASS $scenario"

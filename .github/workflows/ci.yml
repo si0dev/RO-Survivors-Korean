@@ -75,6 +75,7 @@ jobs:
         shell: bash
         env:
           TRANSLATION_COMMIT: ${{ inputs.translation_commit }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           data_only=false
@@ -93,12 +94,24 @@ jobs:
           fi
           previous=$(mktemp -d)
           output=$(mktemp -d)
+          trap 'rm -rf "$previous" "$output"' EXIT
           if git ls-remote --exit-code origin refs/heads/translation-data >/dev/null; then
             git fetch origin refs/heads/translation-data:refs/remotes/origin/translation-data
             git show origin/translation-data:ko.json > "$previous/ko.json"
             git show origin/translation-data:manifest.json > "$previous/manifest.json"
             node tools/publish-data.mjs "$previous"
             if [[ "$data_only" == false ]]; then
+              changed=$(node tools/verify-current-records.mjs changed "$previous/ko.json")
+              [[ "$changed" =~ ^[0-9]+$ ]]
+              if [[ "$changed" != 0 ]]; then
+                bash tools/ci-dependencies.sh restore browser
+                export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ro-ci-dependencies/browser/browsers"
+                node tools/llm/extract-update.mjs "$previous/game.json" --all
+                node tools/extract-wiki.mjs --output "$previous/wiki.json" --all --verify
+                node tools/verify-current-records.mjs verify "$previous/ko.json" "$previous/game.json" "$previous/wiki.json"
+                expected=$(node -p 'require(process.argv[1]).build' "$previous/game.json")
+                test "$(node tools/llm/extract-update.mjs --build-only)" = "$expected"
+              fi
               if git cat-file -e origin/translation-data:ro-ko.meta.js; then
                 git show origin/translation-data:ro-ko.meta.js > "$previous/ro-ko.meta.js"
                 git cat-file -e origin/translation-data:ro-ko.user.js
