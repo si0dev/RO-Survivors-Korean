@@ -82,7 +82,7 @@ class Contract(unittest.TestCase):
             def stop(self,**kwargs):pass
             def execute(self,code,**kwargs):
                 self.calls+=1
-                if self.calls==1:return {"status":"ok","outputs":[{"output_type":"stream","name":"stdout","text":"RO_CHECKPOINT="+json.dumps(report)+"\\n"}]}
+                if self.calls==1:return {"status":"ok","outputs":[{"output_type":"stream","name":"stdout","text":"RO_CHECKPOINT="+json.dumps(report)}]}
                 raise ConnectionError("test disconnect")
         modules["jupyter_kernel_client"]=types.SimpleNamespace(KernelClient=Kernel)
         handlers={s:signal.getsignal(s) for s in (signal.SIGINT,signal.SIGTERM)}
