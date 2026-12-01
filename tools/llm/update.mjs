@@ -27,7 +27,7 @@ export async function plan(game,wiki,entries,decisions={},{limit=200}={}){
   const id=String(rows.length+1);
   const existing=entries[r.id];
   rows.push({id,record:{kind:r.kind,key:r.key,en:r.en,sourceHash:r.sourceHash,id:r.id,baseline:existing?{recordHash:recordHash(existing)}:null}});
-  const exact=memory.lookup(source);
+  const exact=memory.lookupReusable(source,r.kind);
   if(exact!==null&&samePlaceholders(source,exact)&&!untranslatedForeign(exact).length){
    reused.push({id,ko:exact,status:'APPROVED_MEMORY'});
   }else if(source==='1M'){
