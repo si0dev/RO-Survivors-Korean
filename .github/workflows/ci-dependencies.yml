@@ -12,8 +12,6 @@ on:
           - dependencies
           - colab-sessions
           - kaggle-replica
-  schedule:
-    - cron: '15 1 * * *'
   push:
     branches: [main]
     paths:
@@ -80,11 +78,6 @@ jobs:
       - run: bash tools/ci-dependencies.sh publish python
       - run: bash tools/ci-dependencies.sh publish browser
       - run: bash tools/ci-dependencies.sh publish rclone
-      - name: Verify and publish a new Colab CLI version only
-        continue-on-error: true
-        env:
-          COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
-        run: bash tools/ci-dependencies.sh candidate python
   query:
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'colab-sessions') || github.event_name == 'push' }}
     runs-on: ubuntu-24.04
