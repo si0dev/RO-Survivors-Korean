@@ -45,7 +45,7 @@ export async function plan(game,wiki,entries,decisions={},{limit=200,publishedEn
  if(!Array.isArray(retained))throw Error('INVALID_RETAINED_RESULTS');
  const retainedById=new Map();
  for(const item of retained){
-  if(!item||!hashPattern.test(item.id)||!hashPattern.test(item.sourceHash)||typeof item.ko!=='string')throw Error('INVALID_RETAINED_RESULTS');
+  if(!item||!hashPattern.test(item.id)||!hashPattern.test(item.sourceHash)||(item.status==='REVIEW_REQUIRED'?Object.hasOwn(item,'ko'):typeof item.ko!=='string'))throw Error('INVALID_RETAINED_RESULTS');
   if(!retainedById.has(item.id))retainedById.set(item.id,[]);
   retainedById.get(item.id).push(item);
  }
@@ -102,8 +102,10 @@ export async function plan(game,wiki,entries,decisions={},{limit=200,publishedEn
    deferred.push({id,status:'RETIRED_SOURCE'});
   }else if(publishedEntries!==undefined&&released(r)!==null){
    deferred.push({id,status:'DEPLOYED_SOURCE_CONFLICT'});
-  }else if((retainedById.get(r.id)??[]).some(candidate=>candidate.sourceHash===r.sourceHash&&JSON.stringify(candidate.baseline)===JSON.stringify(baseline)&&!translationIssue(source,candidate.ko,memory.terms(source)))){
+  }else if((retainedById.get(r.id)??[]).some(candidate=>candidate.sourceHash===r.sourceHash&&JSON.stringify(candidate.baseline)===JSON.stringify(baseline)&&candidate.status!=='REVIEW_REQUIRED'&&!translationIssue(source,candidate.ko,memory.terms(source)))){
    deferred.push({id,status:'VERIFIED_AWAITING_FINALIZATION'});
+  }else if((retainedById.get(r.id)??[]).some(candidate=>candidate.sourceHash===r.sourceHash&&JSON.stringify(candidate.baseline)===JSON.stringify(baseline)&&candidate.status==='REVIEW_REQUIRED')){
+   deferred.push({id,status:'REVIEW_AWAITING_FINALIZATION'});
   }else if(exact!==null&&!translationIssue(source,exact,memory.terms(source))){
    reused.push({id,ko:exact,status:'APPROVED_MEMORY'});
   }else if(source==='1M'){

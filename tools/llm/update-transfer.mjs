@@ -60,6 +60,11 @@ else if(mode==='unpack-plan'){
   if(r.id!==row.id||r.sourceHash!==row.sourceHash)throw Error('INVALID_RETAINED_IDENTITY');
   if(row.baseline!==undefined)retained.push({id:row.id,sourceHash:row.sourceHash,baseline:row.baseline,ko:row.ko});
  }
+ for(const row of work.failures??[]){
+  const r=await identify(row);
+  if(r.id!==row.id||r.sourceHash!==row.sourceHash)throw Error('INVALID_RETAINED_IDENTITY');
+  if(row.baseline!==undefined)retained.push({id:row.id,sourceHash:row.sourceHash,baseline:row.baseline,status:'REVIEW_REQUIRED'});
+ }
  await write(llm,retained);
 }else if(mode==='compatible'){
  if(!/^[a-f0-9]{40}$/.test(src)||!/^[a-f0-9]{40}$/.test(dest))throw Error('INVALID_RECOVERY_SHA');

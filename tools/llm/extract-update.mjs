@@ -55,6 +55,8 @@ else{
   const historical=await Promise.all(snapshot.newsHistory.map(identify));
   const audit=auditRuntimeDictionary(rows,historical,records);
   console.log('RUNTIME_APPLICATION_AUDIT '+JSON.stringify({page:i===0?'main':'talents',...audit}));
+  for(const id of audit.primaryGaps)console.log('TRANSLATION_DIAGNOSTIC '+JSON.stringify({id,reason:'APPLICATION_FAILURE',page:i===0?'main':'talents'}));
+  for(const id of audit.inlineConflicts)console.log('TRANSLATION_DIAGNOSTIC '+JSON.stringify({id,reason:'APPLICATION_CONFLICT',page:i===0?'main':'talents'}));
   if(!audit.checkedPrimary||audit.primaryGaps.length)throw Error('Approved runtime dictionary key missing or mismatched');
  }
 

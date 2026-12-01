@@ -1,5 +1,5 @@
 name: Repository maintenance
-run-name: Maintenance / ${{ github.event_name == 'workflow_dispatch' && inputs.task || github.event_name == 'schedule' && github.event.schedule == '47 20 * * *' && 'history' || github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Clean completed test CI:') && 'test-history' || github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Compact obsolete CI history:') && 'compact-history' || github.event_name == 'push' && 'retired-history' || 'merged-branches' }}
+run-name: Maintenance / ${{ github.event_name == 'workflow_dispatch' && inputs.task || github.event_name == 'schedule' && github.event.schedule == '47 20 * * *' && 'history' || 'merged-branches' }}
 on:
   workflow_dispatch:
     inputs:
@@ -19,10 +19,6 @@ on:
         description: Preview history deletions without changing history
         type: boolean
         default: true
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/cleanup-actions-history.yml'
   pull_request_target:
     types: [closed]
     branches: [main]
@@ -158,8 +154,7 @@ jobs:
           sys.exit(1 if failures else 0)
           PY
   retired-history:
-    needs: history
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Clean completed test CI:') && !startsWith(github.event.head_commit.message, 'Compact obsolete CI history:')) || (github.event_name == 'workflow_dispatch' && inputs.task == 'retired-history') || (github.event_name == 'schedule' && github.event.schedule == '47 20 * * *'))
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.task == 'retired-history'
     permissions:
       actions: write
       contents: read
@@ -274,7 +269,7 @@ jobs:
               raise RuntimeError("Retired runs remain")
           PY
   test-history:
-    if: github.ref == 'refs/heads/main' && ((github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Clean completed test CI:')) || (github.event_name == 'workflow_dispatch' && inputs.task == 'test-history'))
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.task == 'test-history'
     permissions:
       actions: write
     concurrency:
@@ -309,7 +304,7 @@ jobs:
           }
           # Preserve the runs that were active when this one-time push
           # cleanup was requested, even if they finish before CI starts.
-          protected = {46239581490, 46239527243} if os.environ["GITHUB_EVENT_NAME"] == "push" else set()
+          protected = set()
           protected.add(int(os.environ["GITHUB_RUN_ID"]))
           def api(endpoint, *args):
               return json.loads(subprocess.check_output(["gh", "api", *args, endpoint], text=True))
@@ -352,7 +347,7 @@ jobs:
               raise RuntimeError("Some original test candidates remain")
           PY
   compact-history:
-    if: github.ref == 'refs/heads/main' && ((github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Compact obsolete CI history:')) || (github.event_name == 'workflow_dispatch' && inputs.task == 'compact-history'))
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.task == 'compact-history'
     permissions:
       actions: write
       contents: read
@@ -499,7 +494,7 @@ jobs:
               raise RuntimeError("Some reviewed candidates remain")
           PY
   merged-branches:
-    if: ${{ (github.ref == 'refs/heads/main' && (github.event_name != 'pull_request_target' || github.event.pull_request.merged == true)) && ((github.event_name == 'workflow_dispatch' && inputs.task == 'merged-branches') || (github.event_name == 'schedule' && github.event.schedule == '17 20 * * *') || github.event_name == 'pull_request_target' || (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Clean completed test CI:') && !startsWith(github.event.head_commit.message, 'Compact obsolete CI history:'))) }}
+    if: ${{ (github.ref == 'refs/heads/main' && (github.event_name != 'pull_request_target' || github.event.pull_request.merged == true)) && ((github.event_name == 'workflow_dispatch' && inputs.task == 'merged-branches') || (github.event_name == 'schedule' && github.event.schedule == '17 20 * * *') || github.event_name == 'pull_request_target') }}
     permissions:
       contents: write
       pull-requests: read

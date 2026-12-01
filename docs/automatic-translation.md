@@ -21,9 +21,22 @@ tests use synthetic input and do not allocate production GPU sessions.
 - The default model processing limit is 200, configurable with the positive
   integer repository variable `RO_TRANSLATION_LIMIT`. Invalid values fail
   planning. Unsupported or rejected records remain pending.
-- After successful integration, the next extraction excludes the already
-  translated source identities and hashes. Sealed deferred results can be
-  reconciled without allocating a GPU again.
+- A provider handoff processes only missing model IDs, retaining prior
+  results in the authenticated run-scoped transfer. Fresh inventory also
+  excludes compatible verified or rejected results still awaiting finalization.
+  Changed source hashes and changed management baselines invalidate reservations.
+- Quality rejections count once per independent run and current source hash.
+  After two such attempts the record is held for manual review. System errors,
+  missing results and replays do not consume this limit. Review state contains
+  only record IDs, source hashes and attempt run IDs in the management catalog;
+  it is not included in the runtime pack.
+- Inventory distinguishes untranslated, changed, mixed-language and unobserved
+  records; existing application audits report runtime application failures.
+  Unobserved source is not proof of deletion. Existing mixed-language records
+  require targeted data review, rather than indiscriminate retranslation.
+- If no model or memory work and no publication difference exists, finalization
+  is skipped. Wiki cache keys depend on runtime-relevant data and code, not
+  review-state metadata. Explicit manual wiki checks still run in full.
 
 Colab ADC secrets: COLAB_ADC_JSON, COLAB_ADC_JSON_V2 and COLAB_ADC_JSON_V3.
 Each account has its own isolated job; allocation fallback requires a safe
@@ -84,4 +97,10 @@ Discord reports detected game build changes, actual translation publication
 intervention. Intermediate model progress and successful automatic retry
 dispatches do not produce notifications. Notification delivery failure does
 not block translation or deployment. Build notification deduplication uses
-the existing CI cache mechanism.
+the existing CI cache mechanism. Newly exhausted per-record quality attempts
+produce an intervention notification.
+
+Routine history retention and merged-branch cleanup retain their schedules.
+Historical test/retired-history operations remain explicit manual maintenance;
+editing the maintenance workflow no longer triggers destructive cleanup.
+The experimental Qwen-supervisor branch is not part of the production pipeline.

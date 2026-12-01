@@ -215,6 +215,9 @@ test('fresh inventory does not infer again for valid sealed results awaiting man
  assert.deepEqual(next.pending.map(r=>r.source),['Damage +4','Damage +3']);
  const bad=await plan(game,wiki,{},{},{retained:[{...retained[0],ko:'피해 +99'}]});
  assert.equal(bad.pending.length,2);
+ const awaitingReview=await plan(game,wiki,{},{},{retained:[{id:a.id,sourceHash:a.sourceHash,baseline:null,status:'REVIEW_REQUIRED'}]});
+ assert.deepEqual(awaitingReview.pending.map(r=>r.source),['Damage +3']);
+ assert.equal(awaitingReview.deferred[0].status,'REVIEW_AWAITING_FINALIZATION');
 });
 
 test('no-op inventory does not require another finalization scan',async()=>{
