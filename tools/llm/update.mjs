@@ -5,13 +5,40 @@ import {pathToFileURL} from 'node:url';
 import {identify,placeholders,approvedSourceIndex,resolvedRecord,wikiTranslationLookup} from '../../src/core.mjs';
 import {loadCatalog,mergeRecords,saveParts} from '../records.mjs';
 import {buildMemory} from './memory.mjs';
-import {translationIssue} from '../translation-quality.mjs';
+import {translationIssue,untranslatedForeign} from '../translation-quality.mjs';
 import {validatePublication} from '../publish-data.mjs';
 const read=async p=>JSON.parse(await readFile(p,'utf8'));
 const write=async(p,v)=>writeFile(p,JSON.stringify(v,null,2)+'\n',{mode:0o600});
 const recordHash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-export async function plan(game,wiki,entries,decisions={},{limit=200,publishedEntries,retired={}}={}){
+const REVIEW_LIMIT=2;
+const hashPattern=/^[a-f0-9]{64}$/;
+const attemptPattern=/^[1-9][0-9]*$/;
+function validateReviewState(state){
+ if(!state||typeof state!=='object'||Array.isArray(state))throw Error('INVALID_REVIEW_STATE');
+ for(const [id,item] of Object.entries(state)){
+  if(!hashPattern.test(id)||!item||Object.keys(item).sort().join(',')!=='attempts,sourceHash'||!hashPattern.test(item.sourceHash)||!Array.isArray(item.attempts)||item.attempts.length<1||item.attempts.length>REVIEW_LIMIT||new Set(item.attempts).size!==item.attempts.length||item.attempts.some(a=>typeof a!=='string'||!attemptPattern.test(a)))throw Error('INVALID_REVIEW_STATE');
+ }
+ return state;
+}
+export function advanceReviewState(previous,plan,work){
+ const state={...validateReviewState(previous)},attempt=plan.attempt;
+ if(!attempt)return {state,manualReview:0};
+ if(typeof attempt!=='string'||!attemptPattern.test(attempt))throw Error('INVALID_REVIEW_ATTEMPT');
+ let manualReview=0;
+ for(const row of work.rows)delete state[row.id];
+ for(const {id,sourceHash} of work.failures??[]){
+  const prior=state[id]?.sourceHash===sourceHash?state[id].attempts:[];
+  if(prior.includes(attempt)||prior.length>=REVIEW_LIMIT)continue;
+  const attempts=[...prior,attempt];
+  state[id]={sourceHash,attempts};
+  if(attempts.length===REVIEW_LIMIT)manualReview++;
+ }
+ return {state:validateReviewState(state),manualReview};
+}
+export async function plan(game,wiki,entries,decisions={},{limit=200,publishedEntries,retired={},reviewHolds={},attempt=null}={}){
  if(!Number.isSafeInteger(limit)||limit<1)throw Error('INVALID_TRANSLATION_LIMIT');
+ validateReviewState(reviewHolds);
+ if(attempt!==null&&(typeof attempt!=='string'||!attemptPattern.test(attempt)))throw Error('INVALID_REVIEW_ATTEMPT');
  if(!game.build||game.build!==wiki.build)throw Error('SOURCE_BUILD_MISMATCH');
  const memory=buildMemory(entries,decisions),seen=new Map(),rows=[],pending=[],reused=[],deferred=[];
  const deployment={pending:[],conflicts:[]};
@@ -24,17 +51,28 @@ export async function plan(game,wiki,entries,decisions={},{limit=200,publishedEn
  }
  const managed=row=>current(row,entries,managedIndex,managedWiki);
  const released=row=>current(row,publishedEntries??{},releasedIndex,releasedWiki);
- if(publishedEntries!==undefined){
-  const observed=new Map();
-  for(const row of [...(game.observed??game.rows),...(wiki.observed??wiki.rows)]){
-   if(!/^[a-f0-9]{64}$/.test(row.id)||!/^[a-f0-9]{64}$/.test(row.sourceHash))throw Error('INVALID_OBSERVED_SOURCE');
-   if(observed.has(row.id)&&observed.get(row.id).sourceHash!==row.sourceHash)throw Error('SOURCE_CONFLICT');
-   observed.set(row.id,row);
-  }
-  for(const {id,sourceHash,kind} of observed.values()){
-   const row={id,sourceHash,kind},m=managed(row),p=released(row);
+ const observed=new Map(),diagnostics=[];
+ for(const row of [...(game.observed??game.rows),...(wiki.observed??wiki.rows)]){
+  if(!hashPattern.test(row.id)||!hashPattern.test(row.sourceHash))throw Error('INVALID_OBSERVED_SOURCE');
+  if(observed.has(row.id)&&observed.get(row.id).sourceHash!==row.sourceHash)throw Error('SOURCE_CONFLICT');
+  observed.set(row.id,row);
+ }
+ for(const {id,sourceHash,kind} of observed.values()){
+  const row={id,sourceHash,kind},m=managed(row),p=released(row);
+  if(m!==null&&untranslatedForeign(m).length)diagnostics.push({...row,reason:'MIXED_TRANSLATION',origin:'management'});
+  else if(p!==null&&untranslatedForeign(p).length)diagnostics.push({...row,reason:'MIXED_TRANSLATION',origin:'publication'});
+  else if(m===null&&entries[id]&&entries[id].sourceHash!==sourceHash)diagnostics.push({...row,reason:'SOURCE_CHANGED'});
+  else if(m===null&&p===null&&retired[id]!==sourceHash)diagnostics.push({...row,reason:'MISSING_TRANSLATION'});
+  if(publishedEntries!==undefined){
    if(m!==null&&m!==p)deployment.pending.push(row);
    else if(m===null&&p!==null&&retired[id]!==sourceHash)deployment.conflicts.push(row);
+  }
+ }
+ // Unobserved is deliberately not "deleted": a scan cannot prove deletion.
+ if(Array.isArray(game.observed)&&Array.isArray(wiki.observed)){
+  const wikiHashes=new Set(wiki.observed.map(r=>r.sourceHash));
+  for(const [id,record] of Object.entries(entries)){
+   if(!observed.has(id)&&!(record.scope==='wiki'&&wikiHashes.has(record.sourceHash)))diagnostics.push({id,sourceHash:record.sourceHash,reason:'SOURCE_NOT_OBSERVED'});
   }
  }
  for(const row of [...game.rows,...wiki.rows]){
@@ -60,14 +98,16 @@ export async function plan(game,wiki,entries,decisions={},{limit=200,publishedEn
    reused.push({id,ko:exact,status:'APPROVED_MEMORY'});
   }else if(source==='1M'){
    deferred.push({id,status:'NUMERIC_SHORTHAND'});
-  }else if(source.length>1200||/[\r\n]/.test(source)||pending.length>=limit){
-   deferred.push({id,status:'REVIEW_REQUIRED'});
+  }else if(source.length>1200||/[\r\n]/.test(source)||reviewHolds[r.id]?.sourceHash===r.sourceHash&&reviewHolds[r.id].attempts.length>=REVIEW_LIMIT){
+   deferred.push({id,status:'MANUAL_REVIEW'});
+  }else if(pending.length>=limit){
+   deferred.push({id,status:'BATCH_LIMIT'});
   }else{
    const context=r.kind==='wiki'?'wiki visible text':r.kind==='news'?'game patch notes':r.kind==='name'?'game item, monster or skill name':'game/talent language table';
    pending.push({id,source,context,terms:memory.terms(source)});
   }
  }
- return {build:game.build,rows,pending,reused,deferred,deployment};
+ return {build:game.build,rows,pending,reused,deferred,deployment,diagnostics,attempt};
 }
 export async function assemble(plan,verified){
  const expected=new Set(plan.pending.map(r=>r.id));
@@ -76,7 +116,7 @@ export async function assemble(plan,verified){
  const missing=plan.pending.filter(r=>!received.has(r.id)).map(r=>({id:r.id,status:'MODEL_INCOMPLETE'}));
  const all=[...plan.reused,...verified,...missing,...plan.deferred];
  if(all.length!==plan.rows.length||new Set(all.map(r=>r.id)).size!==all.length)throw Error('ROUTING_INCOMPLETE');
- const byId=new Map(plan.rows.map(r=>[r.id,r.record])),modelTerms=new Map(plan.pending.map(r=>[r.id,r.terms])),approved=[],unresolved=[];
+ const byId=new Map(plan.rows.map(r=>[r.id,r.record])),modelTerms=new Map(plan.pending.map(r=>[r.id,r.terms])),approved=[],unresolved=[],failures=[];
  for(const result of all){
   const r=byId.get(result.id);
   if(!r)throw Error('UNKNOWN_RESULT');
@@ -85,14 +125,18 @@ export async function assemble(plan,verified){
    const issue=translationIssue(r.en??r.key,result.ko,modelTerms.get(result.id));
    if(issue){
     unresolved.push({id:r.id,sourceHash:r.sourceHash,reason:issue});
+    if(result.status==='MODEL_VERIFIED')failures.push({...r,reason:issue});
     continue;
    }
    approved.push({...r,ko:result.ko,approved:true,origin:result.status});
-  }else unresolved.push({id:r.id,sourceHash:r.sourceHash,reason:result.status});
+  }else{
+   unresolved.push({id:r.id,sourceHash:r.sourceHash,reason:result.status});
+   if(result.status==='REVIEW_REQUIRED')failures.push({...r,reason:result.status});
+  }
  }
- return {build:plan.build,rows:approved,unresolved};
+ return {build:plan.build,rows:approved,unresolved,failures};
 }
-export async function reconcile(work,game,wiki,entries,{publishedEntries,retired={}}={}){
+export async function reconcile(work,game,wiki,entries,{publishedEntries,retired={},decisions={}}={}){
  if(!game.build||game.build!==wiki.build)throw Error('CURRENT_SOURCE_BUILD_MISMATCH');
  const sources=new Map();
  for(const row of [...game.rows,...wiki.rows]){
@@ -101,11 +145,11 @@ export async function reconcile(work,game,wiki,entries,{publishedEntries,retired
   if(previous&&previous.sourceHash!==current.sourceHash)throw Error('CURRENT_SOURCE_CONFLICT');
   sources.set(current.id,current);
  }
- const rows=[],skipped=[],publishedIndex=approvedSourceIndex(publishedEntries??{}),publishedWiki=wikiTranslationLookup({entries:publishedEntries??{}});
- for(const row of work.rows){
+ const memory=buildMemory(entries,decisions),rows=[],skipped=[],failures=[],publishedIndex=approvedSourceIndex(publishedEntries??{}),publishedWiki=wikiTranslationLookup({entries:publishedEntries??{}});
+ function conflict(row){
   const source=sources.get(row.id),existing=entries[row.id];
   let reason=null;
-  if(!source)reason='SOURCE_REMOVED';
+  if(!source)reason='SOURCE_NOT_OBSERVED';
   else if(source.sourceHash!==row.sourceHash)reason='SOURCE_CHANGED';
   else if(retired[row.id]===row.sourceHash)reason='RETIRED_SOURCE';
   else if((row.kind==='wiki'?publishedWiki[row.sourceHash]!==undefined:resolvedRecord(row,publishedEntries??{},publishedIndex)?.sourceHash===row.sourceHash))reason='ALREADY_PUBLISHED';
@@ -113,10 +157,21 @@ export async function reconcile(work,game,wiki,entries,{publishedEntries,retired
   else if(row.baseline===null&&existing)reason='TRANSLATION_ADDED';
   else if(row.baseline!==null&&row.baseline!==undefined&&!existing)reason='TRANSLATION_DELETED';
   else if(row.baseline&&recordHash(existing)!==row.baseline.recordHash)reason='TRANSLATION_CHANGED';
-  if(reason)skipped.push({id:row.id,sourceHash:row.sourceHash,reason});
-  else rows.push(row);
+  return reason;
  }
- return {build:game.build,rows,unresolved:[...work.unresolved,...skipped],skipped};
+ for(const row of work.rows){
+  const reason=conflict(row);
+  if(reason)skipped.push({id:row.id,sourceHash:row.sourceHash,reason});
+  else{
+   const issue=translationIssue(row.en??row.key,row.ko,memory.terms(row.en??row.key));
+   if(issue){
+    skipped.push({id:row.id,sourceHash:row.sourceHash,reason:issue});
+    if(row.origin==='MODEL_VERIFIED')failures.push({...row,reason:issue});
+   }else rows.push(row);
+  }
+ }
+ for(const row of work.failures??[])if(!conflict(row))failures.push(row);
+ return {build:game.build,rows,unresolved:[...work.unresolved,...skipped],skipped,failures};
 }
 export async function apply(work){
  const catalog=await loadCatalog(),{base,extra}=catalog;
@@ -152,25 +207,35 @@ async function main(){
   const catalog=await loadCatalog(),entries=mergeRecords(catalog.base,catalog.extra).entries;
   const published=publishedDir?await validatePublication({raw:await readFile(join(publishedDir,'ko.json'),'utf8'),manifest:await read(join(publishedDir,'manifest.json'))}):undefined;
   const publishedEntries=published?.entries;
-  const {retired={}}=await read('translations/catalog.json');
-  const p=await plan(await read(join(dir,'game.json')),await read(join(dir,'wiki.json')),entries,catalog.decisions,{limit:Number(process.env.RO_TRANSLATION_LIMIT??'200'),publishedEntries,retired});
+  const {retired={},reviewHolds={}}=await read('translations/catalog.json');
+  const p=await plan(await read(join(dir,'game.json')),await read(join(dir,'wiki.json')),entries,catalog.decisions,{limit:Number(process.env.RO_TRANSLATION_LIMIT??'200'),publishedEntries,retired,reviewHolds,attempt:process.env.GITHUB_RUN_ID??null});
   p.publishedBuild=published?.gameBuild??null;
   await mkdir(llmdir,{recursive:true,mode:0o700});
   await write(join(dir,'plan.json'),p);
   await write(join(llmdir,'pending.json'),p.pending);
+  const counts={};
+  for(const item of p.diagnostics){counts[item.reason]=(counts[item.reason]??0)+1;console.log('TRANSLATION_DIAGNOSTIC '+JSON.stringify(item));}
+  console.log('TRANSLATION_DIAGNOSTIC_COUNTS '+JSON.stringify(counts));
   console.log('LLM_PLAN '+JSON.stringify({build:p.build,missing:p.rows.length,reused:p.reused.length,pending:p.pending.length,deferred:p.deferred.length,publicationPending:p.deployment.pending.length,publicationConflicts:p.deployment.conflicts.length}));
  }else if(mode==='apply'||mode==='apply-current'){
   const p=await read(join(dir,'plan.json'));
   const verified=p.pending.length?await read(join(llmdir,'verified.json')):[];
-  let work=await assemble(p,verified);
+  let work=await assemble(p,verified),reviewUpdate=null;
   if(mode==='apply-current'){
    const catalog=await loadCatalog(),entries=mergeRecords(catalog.base,catalog.extra).entries;
    const publishedEntries=publishedDir?(await validatePublication({raw:await readFile(join(publishedDir,'ko.json'),'utf8'),manifest:await read(join(publishedDir,'manifest.json'))})).entries:undefined;
-   const {retired={}}=await read('translations/catalog.json');
-   work=await reconcile(work,await read(join(dir,'current-game.json')),await read(join(dir,'current-wiki.json')),entries,{publishedEntries,retired});
+   const {retired={},reviewHolds={}}=await read('translations/catalog.json');
+   work=await reconcile(work,await read(join(dir,'current-game.json')),await read(join(dir,'current-wiki.json')),entries,{publishedEntries,retired,decisions:catalog.decisions});
+   reviewUpdate=advanceReviewState(reviewHolds,p,work);
   }
   const count=await apply(work);
-  await write(join(dir,'summary.json'),{build:work.build,candidates:count,memory:p.reused.length,model:work.rows.filter(r=>r.origin==='MODEL_VERIFIED').length,skipped:work.skipped??[],unresolved:work.unresolved});
+  if(reviewUpdate){
+   const catalog=await read('translations/catalog.json');
+   if(JSON.stringify(catalog.reviewHolds??{})!==JSON.stringify(reviewUpdate.state)){
+    await writeFile('translations/catalog.json',JSON.stringify({...catalog,reviewHolds:reviewUpdate.state},null,2)+'\n');
+   }
+  }
+  await write(join(dir,'summary.json'),{build:work.build,candidates:count,memory:p.reused.length,model:work.rows.filter(r=>r.origin==='MODEL_VERIFIED').length,skipped:work.skipped??[],unresolved:work.unresolved,reviewState:reviewUpdate?.state,manualReview:reviewUpdate?.manualReview??0});
   console.log('LLM_UPDATE_CANDIDATES='+count+' UNRESOLVED='+work.unresolved.length);
  }else throw Error('UPDATE_MODE');
 }

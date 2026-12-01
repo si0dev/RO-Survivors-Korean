@@ -150,6 +150,8 @@ def choose(row,verdicts):
                   and all(quality_checks(row["source"],row["corrected"],row["terms"]).values()))
     if corrected_ok: return {"id":row["id"],"ko":row["corrected"],"status":"MODEL_VERIFIED"}
     if original_ok: return {"id":row["id"],"ko":row["draft"],"status":"MODEL_VERIFIED"}
+    if row["index_status"]=="ERROR" or row["correction_status"]=="ERROR" or any(v in ("ERROR","INVALID") for v in verdicts.values()):
+        return {"id":row["id"],"ko":"","status":"MODEL_INCOMPLETE"}
     return {"id":row["id"],"ko":"","status":"REVIEW_REQUIRED"}
 
 def payload(rows,marker,stage,review,audit_refs=None):
@@ -325,7 +327,8 @@ def run(tmp,session,stage):
         elif stage=="correct":
             output.append({**row,"corrected":result["value"] if result else "","correction_status":result["status"] if result else "ERROR"})
         else:
-            output.append(choose(row,result) if result else {"id":row["id"],"ko":"","status":"REVIEW_REQUIRED"})
+            output.append(choose(row,result) if result else {"id":row["id"],"ko":"","status":"MODEL_INCOMPLETE" if row["index_status"]=="ERROR" else "REVIEW_REQUIRED"})
+    if stage=="verify" and not audit:output=[r for r in output if r["status"]!="MODEL_INCOMPLETE"]
     write(tmp/{"index":"indexed.json","correct":"corrected.json","verify":"verified.json"}[stage],output)
     if stage=="verify" and not audit:
         original=sum(choose(row,{**results[row["id"]],"corrected":"REJECT"})["status"]=="MODEL_VERIFIED" for row in rows if row["id"] in results)

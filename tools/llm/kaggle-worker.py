@@ -142,7 +142,7 @@ def verify_production(report,expected,rows,run_id):
     # Only independently validated results may become visible to the CI artifact step.
     if not report["complete"] and not report["verified"]:return
     tmp=output.with_suffix(".tmp")
-    tmp.write_text(json.dumps(selected,ensure_ascii=False),encoding="utf-8");tmp.chmod(0o600);tmp.replace(output)
+    tmp.write_text(json.dumps([r for r in selected if r['status']!='MODEL_INCOMPLETE'],ensure_ascii=False),encoding="utf-8");tmp.chmod(0o600);tmp.replace(output)
     original=sum(pipeline.choose(raw,{**raw["verdict"],"corrected":"REJECT"})["status"]=="MODEL_VERIFIED" for raw in report["rows"])
     counts={"original":original,"recovered":report["verified"]-original,"verified":report["verified"],"total":len(rows)}
     (output.parent/"notification-counts.json").write_text(json.dumps(counts),encoding="utf-8")

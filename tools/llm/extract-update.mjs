@@ -59,7 +59,14 @@ else{
  }
 
  const rows=all?[...unique.values()]:(await worklist({rows:[...unique.values()]},records.entries)).filter(r=>r.status!=='translated');
- await writeFile(output,JSON.stringify({build:main.build,rows,observed:[...unique.values()].map(({id,sourceHash,kind})=>({id,sourceHash,kind}))}),{mode:0o600});
+ const observed=new Map(unique);
+ // Include historical identities in coverage without expanding the translation queue.
+ for(const row of historical){
+  const r=await identify(row);
+  if(observed.has(r.id)&&observed.get(r.id).sourceHash!==r.sourceHash)throw Error('Conflicting historical source ID');
+  observed.set(r.id,r);
+ }
+ await writeFile(output,JSON.stringify({build:main.build,rows,observed:[...observed.values()].map(({id,sourceHash,kind})=>({id,sourceHash,kind}))}),{mode:0o600});
  console.log('GAME_UPDATE_BUILD='+main.build+(all?' ALL_EXTRACTED=':' NEW_OR_CHANGED=')+rows.length);
  console.log('EXTRACTION_COVERAGE '+JSON.stringify({total:unique.size,inline:[...unique.values()].filter(r=>r.kind==='inline').length,tables:snapshots.map(s=>s.tableCount)}));
 }

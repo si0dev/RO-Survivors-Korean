@@ -44,7 +44,9 @@ for attempt in 1 2 3; do
   npm run build
   # Validate the exact previous publication before committing anything.
   node tools/publish-data.mjs "$published"
-  if [[ "$count" == 0 ]] && cmp -s dist/published/ko.json "$published/ko.json" && cmp -s dist/published/manifest.json "$published/manifest.json"; then
+  data_changed=true
+  if cmp -s dist/published/ko.json "$published/ko.json" && cmp -s dist/published/manifest.json "$published/manifest.json"; then data_changed=false; fi
+  if [[ "$count" == 0 && "$data_changed" == false ]] && git diff --quiet -- translations/; then
     git fetch --no-tags origin refs/heads/main
     if [[ "$(git rev-parse FETCH_HEAD)" != "$latest" ]]; then
       echo "Main changed during comparison; retrying from the new head ($attempt/3)."
@@ -58,7 +60,7 @@ for attempt in 1 2 3; do
 
   npm test
   node --check dist/ro-ko.user.js
-  node tools/extract-wiki.mjs --verify
+  if [[ "$data_changed" == true ]]; then node tools/extract-wiki.mjs --verify; fi
   expected=$(node -p 'require(process.env.UPDATE_DIR+"/summary.json").build')
   test "$(node tools/llm/extract-update.mjs --build-only)" = "$expected"
 
@@ -78,9 +80,19 @@ const next=name=>JSON.parse(readFileSync('translations/'+name+'.json','utf8'));
 function policy(catalog){
  delete catalog.parts.extra.version;
  delete catalog.parts.extra.gameBuild;
+ delete catalog.reviewHolds;
  return catalog;
 }
 assert.deepEqual(policy(next('catalog')),policy(old('catalog')),'Automatic publication changed catalog policy');
+const review=next('catalog').reviewHolds??{};
+const summary=JSON.parse(readFileSync(process.env.UPDATE_DIR+'/summary.json','utf8'));
+assert.deepEqual(review,summary.reviewState??old('catalog').reviewHolds??{},'Unexpected review-state changes');
+for(const [id,item] of Object.entries(review)){
+ assert.match(id,/^[a-f0-9]{64}$/);
+ assert.deepEqual(Object.keys(item).sort(),['attempts','sourceHash']);
+ assert.match(item.sourceHash,/^[a-f0-9]{64}$/);
+ assert.ok(Array.isArray(item.attempts)&&item.attempts.length>=1&&item.attempts.length<=2&&new Set(item.attempts).size===item.attempts.length&&item.attempts.every(a=>typeof a==='string'&&/^[1-9][0-9]*$/.test(a)));
+}
 const common=old('common');
 for(const [id,record] of Object.entries(next('common')))assert.deepEqual(record,common[id],'Automatic publication changed an approved shared translation');
 JS
@@ -111,6 +123,13 @@ JS
       output retryable true
       exit 1
     fi
+  fi
+  output manual_review "$(node -p 'require(process.env.UPDATE_DIR+"/summary.json").manualReview??0')"
+  if [[ "$data_changed" == false ]]; then
+    output deferred false
+    output committed true
+    output count "$count"
+    exit 0
   fi
   # Pushes made by GITHUB_TOKEN do not trigger the existing deployment CI.
   # If dispatch fails, a later run compares the real published data again.
