@@ -52,6 +52,11 @@ for attempt in 1 2 3; do
       echo "Main changed during comparison; retrying from the new head ($attempt/3)."
       continue
     fi
+    git fetch --no-tags origin refs/heads/translation-data
+    if [[ "$(git rev-parse FETCH_HEAD)" != "$release" ]]; then
+      echo "Published data changed during comparison; retrying ($attempt/3)."
+      continue
+    fi
     output deferred false
     output committed false
     output count 0
