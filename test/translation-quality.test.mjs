@@ -76,3 +76,15 @@ test('manual import rejects an approved row with a changed numeric value',async(
   assert.equal(await readFile(catalog,'utf8'),before);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test('explicit glossary is enforced at final model and manual quality boundary',async()=>{
+ const {translationIssue}=await import('../tools/translation-quality.mjs');
+ assert.equal(translationIssue('Discovery +8%','발견 확률 +8%'),'TERM_MISMATCH');
+ assert.equal(translationIssue('Discovery +8%','아이템 희귀도 +8%'),null);
+ const a=await identify({kind:'ui',key:'approved-term',en:'Discovery +8%'});
+ const p=await plan({build:'one',rows:[a]},{build:'one',rows:[]},{});
+ assert.equal(p.pending[0].terms.Discovery,'아이템 희귀도');
+ const work=await assemble(p,[{id:p.pending[0].id,ko:'발견 확률 +8%',status:'MODEL_VERIFIED'}]);
+ assert.equal(work.rows.length,0);
+ assert.equal(work.unresolved[0].reason,'TERM_MISMATCH');
+});
