@@ -13,6 +13,11 @@ does not use Google credentials, download models or start Colab.
   Model candidates are not human-approved merely because they pass.
 - Create a candidate PR with validated translations; existing main CI
   publishes after merge. Never publish unreviewed model output directly.
+- Immediately before creating that PR, re-check the latest main translation
+  records and a fresh game/wiki extraction. Drop only candidates whose source
+  changed or disappeared, whose translation was added/changed/deleted, or
+  whose ID is already translated. If main moves during validation, repeat the
+  comparison from its new head (up to three times).
 - Delete extracted source and temporary candidates and close the allocated
   runtime. Do not terminate another person's existing Colab sessions.
 
@@ -34,5 +39,29 @@ normal PR CI). No secret is stored in source.
 
 At most 200 unresolved rows per run; long/multiline and numeric shorthand
 requiring review are deferred and reported by record ID. An existing open
-candidate PR prevents duplicate model runs until reviewed. No deletion or
-automatic publication of rejected rows is performed.
+candidate PR or manual translation task delays only final integration. Source
+extraction, model review and GPU cleanup continue independently. Complete
+verified results wait in the existing private Drive transfer area and are
+recovered without another GPU allocation after the blocker clears. Deferred
+results expire after seven days; other failed transfer data expires after one
+day. No deletion or automatic publication of rejected rows is performed.
+
+## Manual translation task state
+
+Translation-data work must register a unique task before editing and remove
+that exact task only after translation validation and deployment finish:
+
+```sh
+gh workflow run auto-translate.yml -f operation=manual-start -f manual_task=TASK_ID
+gh workflow run auto-translate.yml -f operation=manual-refresh -f manual_task=TASK_ID
+gh workflow run auto-translate.yml -f operation=manual-finish -f manual_task=TASK_ID
+```
+
+Use this for translation additions, edits, deletions, terminology changes,
+schema changes, validation and translation-data deployment. Do not use it for
+engine-only releases, UI/CSS, CI maintenance or documentation. Each task has
+its own private Drive record, so finishing one task cannot clear another.
+Start/refresh records expire after 24 hours to recover from abandoned or
+abnormally terminated work; refresh a legitimate longer task before expiry.
+The records contain only the task ID, actor, run and timestamps—never game
+source text.

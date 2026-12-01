@@ -1,4 +1,5 @@
 import {readFile,writeFile,mkdir} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {identify,samePlaceholders,placeholders} from '../../src/core.mjs';
@@ -7,6 +8,7 @@ import {buildMemory} from './memory.mjs';
 import {untranslatedForeign} from '../translation-quality.mjs';
 const read=async p=>JSON.parse(await readFile(p,'utf8'));
 const write=async(p,v)=>writeFile(p,JSON.stringify(v,null,2)+'\n',{mode:0o600});
+const recordHash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export async function plan(game,wiki,entries,decisions={}){
  if(!game.build||game.build!==wiki.build)throw Error('SOURCE_BUILD_MISMATCH');
  const memory=buildMemory(entries,decisions),seen=new Map(),rows=[],pending=[],reused=[],deferred=[];
@@ -22,7 +24,8 @@ export async function plan(game,wiki,entries,decisions={}){
   const source=r.en??r.key;
   if(typeof source!=='string'||!source.trim())throw Error('EMPTY_SOURCE');
   const id=String(rows.length+1);
-  rows.push({id,record:{kind:r.kind,key:r.key,en:r.en,sourceHash:r.sourceHash,id:r.id}});
+  const existing=entries[r.id];
+  rows.push({id,record:{kind:r.kind,key:r.key,en:r.en,sourceHash:r.sourceHash,id:r.id,baseline:existing?{recordHash:recordHash(existing)}:null}});
   const exact=memory.lookup(source);
   if(exact!==null&&samePlaceholders(source,exact)&&!untranslatedForeign(exact).length){
    reused.push({id,ko:exact,status:'APPROVED_MEMORY'});
@@ -57,7 +60,31 @@ export async function assemble(plan,verified){
  }
  return {build:plan.build,rows:approved,unresolved};
 }
-async function apply(work){
+export async function reconcile(work,game,wiki,entries){
+ if(!game.build||game.build!==wiki.build)throw Error('CURRENT_SOURCE_BUILD_MISMATCH');
+ const sources=new Map();
+ for(const row of [...game.rows,...wiki.rows]){
+  const current=await identify(row);
+  const previous=sources.get(current.id);
+  if(previous&&previous.sourceHash!==current.sourceHash)throw Error('CURRENT_SOURCE_CONFLICT');
+  sources.set(current.id,current);
+ }
+ const rows=[],skipped=[];
+ for(const row of work.rows){
+  const source=sources.get(row.id),existing=entries[row.id];
+  let reason=null;
+  if(!source)reason='SOURCE_REMOVED';
+  else if(source.sourceHash!==row.sourceHash)reason='SOURCE_CHANGED';
+  else if(row.baseline===undefined&&existing)reason='EXISTING_TRANSLATION';
+  else if(row.baseline===null&&existing)reason='TRANSLATION_ADDED';
+  else if(row.baseline!==null&&row.baseline!==undefined&&!existing)reason='TRANSLATION_DELETED';
+  else if(row.baseline&&recordHash(existing)!==row.baseline.recordHash)reason='TRANSLATION_CHANGED';
+  if(reason)skipped.push({id:row.id,sourceHash:row.sourceHash,reason});
+  else rows.push(row);
+ }
+ return {build:game.build,rows,unresolved:[...work.unresolved,...skipped],skipped};
+}
+export async function apply(work){
  const catalog=await loadCatalog(),{base,extra}=catalog;
  const prev=await read('translations/catalog.json');
  const approved=[];
@@ -93,12 +120,16 @@ async function main(){
   await write(join(dir,'plan.json'),p);
   await write(join(llmdir,'pending.json'),p.pending);
   console.log('LLM_PLAN '+JSON.stringify({build:p.build,missing:p.rows.length,reused:p.reused.length,pending:p.pending.length,deferred:p.deferred.length}));
- }else if(mode==='apply'){
+ }else if(mode==='apply'||mode==='apply-current'){
   const p=await read(join(dir,'plan.json'));
   const verified=p.pending.length?await read(join(llmdir,'verified.json')):[];
-  const work=await assemble(p,verified);
+  let work=await assemble(p,verified);
+  if(mode==='apply-current'){
+   const catalog=await loadCatalog(),entries=mergeRecords(catalog.base,catalog.extra).entries;
+   work=await reconcile(work,await read(join(dir,'current-game.json')),await read(join(dir,'current-wiki.json')),entries);
+  }
   const count=await apply(work);
-  await write(join(dir,'summary.json'),{build:p.build,candidates:count,memory:p.reused.length,model:work.rows.filter(r=>r.origin==='MODEL_VERIFIED').length,unresolved:work.unresolved});
+  await write(join(dir,'summary.json'),{build:work.build,candidates:count,memory:p.reused.length,model:work.rows.filter(r=>r.origin==='MODEL_VERIFIED').length,skipped:work.skipped??[],unresolved:work.unresolved});
   console.log('LLM_UPDATE_CANDIDATES='+count+' UNRESOLVED='+work.unresolved.length);
  }else throw Error('UPDATE_MODE');
 }

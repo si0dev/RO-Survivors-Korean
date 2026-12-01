@@ -1,5 +1,7 @@
 private/
 dist/
 node_modules/
+.DS_Store
+__pycache__/
 ro-survivors-source*.json
 ro-survivors-ko-translation-worklist*.json

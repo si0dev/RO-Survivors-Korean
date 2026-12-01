@@ -35,6 +35,38 @@ remove_run() {
   rc lsf "$root" --dirs-only
   ! grep -Fxq "$target/" "$tmp/stdout"
 }
+valid_task() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]]
+}
+state_count() {
+  local count=0 task status
+  rc mkdir "$root/manual-state"
+  rc lsf "$root/manual-state" --dirs-only
+  cp "$tmp/stdout" "$tmp/tasks"
+  while IFS= read -r task; do
+    task="${task%/}"
+    valid_task "$task" || continue
+    if ! rc copyto "$root/manual-state/$task/state.json" "$tmp/state.json"; then
+      count=$((count+1)); continue
+    fi
+    set +e
+    python3 - "$tmp/state.json" "$task" <<'PY'
+import datetime,json,sys
+try:
+    state=json.load(open(sys.argv[1]))
+    assert state["task"]==sys.argv[2]
+    expires=datetime.datetime.fromisoformat(state["expires_at"].replace("Z","+00:00"))
+    raise SystemExit(0 if expires<=datetime.datetime.now(datetime.timezone.utc) else 1)
+except Exception:
+    raise SystemExit(2)
+PY
+    status=$?
+    set -e
+    if [[ "$status" == 0 ]]; then rc purge "$root/manual-state/$task"
+    else count=$((count+1)); fi
+  done < "$tmp/tasks"
+  printf '%s\n' "$count"
+}
 case "$op" in
   put|get)
     case "$kind" in
@@ -66,6 +98,48 @@ case "$op" in
     fi
     ;;
   delete) remove_run "$run";;
+  state-start)
+    valid_task "$kind"
+    rc mkdir "$root/manual-state/$kind"
+    python3 - "$tmp/state.json" "$kind" "$run" "${GITHUB_ACTOR:-unknown}" <<'PY'
+import datetime,json,sys
+now=datetime.datetime.now(datetime.timezone.utc)
+json.dump({"schema":1,"task":sys.argv[2],"run":sys.argv[3],"actor":sys.argv[4],"updated_at":now.isoformat().replace("+00:00","Z"),"expires_at":(now+datetime.timedelta(hours=24)).isoformat().replace("+00:00","Z")},open(sys.argv[1],"w"),separators=(",",":"))
+PY
+    rc copyto "$tmp/state.json" "$root/manual-state/$kind/state.json"
+    ;;
+  state-finish)
+    valid_task "$kind"
+    rc mkdir "$root/manual-state"
+    rc lsf "$root/manual-state" --dirs-only
+    if grep -Fxq "$kind/" "$tmp/stdout"; then rc purge "$root/manual-state/$kind"; fi
+    ;;
+  state-count) state_count;;
+  mark-deferred)
+    mkdir -p "$tmp/deferred"
+    printf '%s\n' "${kind:-finalization}" > "$tmp/deferred/finalization"
+    rc copyto "$tmp/deferred/finalization" "$remote/deferred/finalization"
+    ;;
+  find-deferred)
+    rc mkdir "$root"
+    rc lsf "$root" --dirs-only
+    cp "$tmp/stdout" "$tmp/runs"
+    found=""
+    while IFS= read -r candidate; do
+      candidate="${candidate%/}"
+      [[ "$candidate" =~ ^[0-9]+$ && "$candidate" != "$GITHUB_RUN_ID" ]] || continue
+      rc lsf "$root/$candidate" --recursive --files-only
+      if grep -Fxq 'deferred/finalization' "$tmp/stdout" && grep -Fxq 'input/update-plan.enc' "$tmp/stdout" && grep -Fxq 'result/update-result.enc' "$tmp/stdout"; then
+        if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate" > "$tmp/run.json" 2>/dev/null && python3 - "$tmp/run.json" <<'PY'
+import json,sys
+r=json.load(open(sys.argv[1]))
+sys.exit(0 if r.get("status")=="completed" and r.get("path")==".github/workflows/auto-translate.yml" and r.get("head_branch")=="main" else 1)
+PY
+        then found="$candidate"; break; fi
+      fi
+    done < <(sort -n "$tmp/runs")
+    printf '%s\n' "$found"
+    ;;
   keep-if-complete)
     rc mkdir "$root"
     rc lsf "$root" --dirs-only
@@ -95,15 +169,20 @@ PY
       # The cleanup caller supplies a read-only GitHub token. If a run was
       # removed or cannot be verified, leave it for explicit cleanup.
       if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$old" > "$tmp/run.json" 2>/dev/null; then continue; fi
-      if python3 - "$tmp/run.json" <<'PY'
+      rc lsf "$root/$old" --recursive --files-only
+      threshold=24
+      if grep -Fxq 'deferred/finalization' "$tmp/stdout"; then threshold=168; fi
+      if python3 - "$tmp/run.json" "$threshold" <<'PY'
 import datetime,json,sys
 r=json.load(open(sys.argv[1]))
 t=datetime.datetime.fromisoformat(r["updated_at"].replace("Z","+00:00"))
-sys.exit(0 if r["status"]=="completed" and datetime.datetime.now(datetime.timezone.utc)-t>=datetime.timedelta(hours=24) else 1)
+sys.exit(0 if r["status"]=="completed" and datetime.datetime.now(datetime.timezone.utc)-t>=datetime.timedelta(hours=int(sys.argv[2])) else 1)
 PY
       then remove_run "$old"; fi
     done < "$tmp/runs"
     ;;
   *) exit 2;;
 esac
-echo "Private transfer $op complete"
+if [[ "$op" != state-count && "$op" != find-deferred ]]; then
+  echo "Private transfer $op complete"
+fi
