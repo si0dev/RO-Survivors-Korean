@@ -12,18 +12,13 @@ def write(path,data):
 contract=load("colab-translate")
 check_output=contract.check_output
 required_terms=contract.required_terms
+merge_terms=contract.merge_terms
 
 def is_duration_modifier(source):
     return bool(re.fullmatch(r"[+-]\d+(?:\.\d+)?\s*(?:s|sec|seconds?)\s+of\s+[^.!?]+[.]?",source.strip(),re.I))
 
 def chain_terms(source,hints=None):
-    terms=required_terms(source)
-    hints=hints or {}
-    # A verified longer phrase supersedes a generic nested term.
-    for key in list(terms):
-        if any(key.casefold() in phrase.casefold() for phrase in hints):
-            del terms[key]
-    return {**terms,**hints}
+    return merge_terms(source,hints)
 
 def correction_issues(source,text,hints=None):
     checks=check_output(source,text,chain_terms(source,hints))
@@ -158,7 +153,7 @@ def choose(row,verdicts):
     return {"id":row["id"],"ko":"","status":"REVIEW_REQUIRED"}
 
 def payload(rows,marker,stage,review,audit_refs=None):
-    code=(ROOT/"colab-translate.py").read_text()
+    code=(ROOT/"colab-translate.py").read_text().replace('glossary=json.loads(Path(__file__).with_name("approved-terms.json").read_text(encoding="utf-8"))', "glossary="+repr(contract.glossary))
     if stage=="index":
         worker=index_task
         public=[{k:r[k] for k in ("id","source","context","terms")} for r in rows]
