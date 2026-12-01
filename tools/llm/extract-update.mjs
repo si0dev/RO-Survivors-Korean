@@ -63,5 +63,3 @@ else{
  console.log('GAME_UPDATE_BUILD='+main.build+(all?' ALL_EXTRACTED=':' NEW_OR_CHANGED=')+rows.length);
  console.log('EXTRACTION_COVERAGE '+JSON.stringify({total:unique.size,inline:[...unique.values()].filter(r=>r.kind==='inline').length,tables:snapshots.map(s=>s.tableCount)}));
 }
-
-// One-time manual inventory trigger; no extraction logic change.

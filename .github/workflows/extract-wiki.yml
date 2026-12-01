@@ -1,5 +1,5 @@
 name: Game and wiki extraction
-run-name: Extraction / ${{ startsWith(github.event.head_commit.message, 'Manual extraction') && 'manual-game-and-wiki' || github.event_name == 'workflow_dispatch' && inputs.task || github.event_name == 'pull_request' && 'game' || 'wiki' }}
+run-name: Extraction / ${{ github.event_name == 'workflow_dispatch' && inputs.task || github.event_name == 'pull_request' && 'game' || 'wiki' }}
 on:
   workflow_dispatch:
     inputs:
@@ -34,63 +34,6 @@ on:
 permissions:
   contents: read
 jobs:
-  manual-source-beta091:
-    if: >-
-      github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Manual extraction: Beta 0.9.1')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      - name: Cancel only the mistakenly requested automatic run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46557855557")
-          test "$(jq -r .head_sha <<< "$run")" = 85bc1d6c8b3972891894168dc82fba1a2b091593
-          if [ "$(jq -r .status <<< "$run")" != completed ]; then
-            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/46557855557/cancel"
-          fi
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-      - name: Restore browser dependencies
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash tools/ci-dependencies.sh restore browser
-      - name: Extract only changed and missing rows for human translation (encrypted output)
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          dir=$(mktemp -d)
-          trap 'rm -rf "$dir"' EXIT
-          node tools/llm/extract-update.mjs "$dir/game.json"
-          node tools/extract-wiki.mjs --output "$dir/wiki.json"
-          node --input-type=module - "$dir" <<'NODE'
-          import {readFileSync} from 'node:fs';
-          import {publicEncrypt,constants} from 'node:crypto';
-          const pub=`-----BEGIN PUBLIC KEY-----
-          MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2e8NgE0Ih33+ODVpCn+F
-          Rnbr4DrxAzet/b4XwShK12I4vd6p+dW3bVolPyNPAVRWbCm2Zuic+wm30tVD2sIj
-          g5bFiKzaduEPdlfI+HLdeZmXLhyDddICGD9nxLOfia80+hpuAqFN1oeTCwaQusHc
-          7ltFZdMVb+0bsT+frkKubyi5n1q6A+FZ686/+uU3CD0RplzYyMvRvRhQ+uYVB594
-          XYk9ypLIvYCgL+pbcin9fIOJtidRS8zUTvQvaOkC1ygVhRz6Kfch5+V7XJBaJFG8
-          CFbZW7fl21zcZdcvFvDGMT4qmt4GTx6Bka9L6xIhR8OZyzu6txnkLs7Uev8Xa6OW
-          XQIDAQAB
-          -----END PUBLIC KEY-----`;
-          const [game,wiki]=['game','wiki'].map(k=>JSON.parse(readFileSync(process.argv[2]+'/'+k+'.json','utf8')));
-          if(game.build!==wiki.build)throw Error('Game/wiki build mismatch');
-          const rows=[...new Map([...game.rows,...wiki.rows].map(r=>[r.id,r])).values()];
-          console.log('MANUAL_INVENTORY '+JSON.stringify({build:game.build,game:game.rows.length,wiki:wiki.rows.length,total:rows.length}));
-          for(const [i,r] of rows.entries()){
-            const bytes=Buffer.from(JSON.stringify({kind:r.kind,key:r.key,en:r.en,id:r.id,sourceHash:r.sourceHash,ko:r.ko??''}));
-            for(let offset=0;offset<bytes.length;offset+=245)console.log('SEALED_ROW '+i+' '+publicEncrypt({key:pub,padding:constants.RSA_PKCS1_PADDING},bytes.subarray(offset,offset+245)).toString('hex'));
-          }
-          NODE
   probe:
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'game') || github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
@@ -200,8 +143,7 @@ jobs:
           node tools/llm/extract-update.mjs "$p"
           node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log("PRODUCTION_PENDING="+d.rows.length)' "$p"
   extract-wiki:
-    if: >-
-      ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'wiki') || (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Manual extraction: Beta 0.9.1')) }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'wiki') || github.event_name == 'push' }}
     concurrency:
       group: ${{ format('wiki-{0}', github.ref) }}
       cancel-in-progress: true
