@@ -117,3 +117,35 @@ test('a subsequent plan does not repeat the 150 verified items from a 200-item p
  assert.equal(next.pending.length,50);
  assert.deepEqual(next.rows.map(r=>r.record.id),rows.slice(150).map(r=>r.id));
 });
+
+test('provider handoff processes only missing IDs and preserves earlier verified results',async()=>{
+ const {mkdtemp,mkdir,writeFile,readFile,rm}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {spawnSync}=await import('node:child_process');
+ const dir=await mkdtemp(join(tmpdir(),'ro-provider-handoff-'));
+ const input=join(dir,'input'),llm=join(dir,'llm'),sealed=join(dir,'sealed');
+ const sources=await Promise.all([1,2,3].map(n=>identify({kind:'ui',key:'handoff-'+n,en:'Damage +'+n})));
+ const p=await plan({build:'test',rows:sources},{build:'test',rows:[]},{});
+ const first={id:p.pending[0].id,ko:'피해 +1',status:'MODEL_VERIFIED'};
+ const rejected={id:p.pending[1].id,ko:'',status:'REVIEW_REQUIRED'};
+ const last={id:p.pending[2].id,ko:'피해 +3',status:'MODEL_VERIFIED'};
+ const run=(...args)=>spawnSync(process.execPath,['tools/llm/update-transfer.mjs',...args],{env:{...process.env,AUDIT_SEAL_SECRET:'test-secret',GITHUB_REPOSITORY:'test/repo',GITHUB_RUN_ID:'101'},encoding:'utf8'});
+ const ok=(...args)=>{const r=run(...args);assert.equal(r.status,0,r.stderr);};
+ try{
+  await mkdir(input);await mkdir(llm);
+  await writeFile(join(input,'plan.json'),JSON.stringify(p));
+  await writeFile(join(llm,'verified.json'),JSON.stringify([first,rejected]));
+  ok('pack-result',llm,sealed);
+  ok('prepare-resume',sealed,input,llm);
+  assert.deepEqual(JSON.parse(await readFile(join(llm,'pending.json'),'utf8')),[p.pending[2]]);
+  await writeFile(join(llm,'verified.json'),JSON.stringify([first]));
+  assert.notEqual(run('merge-resume',input,llm).status,0,'provider cannot replace earlier IDs');
+  await writeFile(join(llm,'verified.json'),JSON.stringify([last]));
+  ok('merge-resume',input,llm);
+  const merged=JSON.parse(await readFile(join(llm,'verified.json'),'utf8'));
+  assert.deepEqual(merged,[first,rejected,last]);
+  const work=await assemble(p,merged);
+  assert.deepEqual(work.rows.map(r=>r.id),[sources[0].id,sources[2].id]);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
