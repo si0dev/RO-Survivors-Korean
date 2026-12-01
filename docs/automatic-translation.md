@@ -1,6 +1,6 @@
 # Automatic translation updates
 
-Daily workflow and manual dispatch run on main only. The PR contract job
+The daily workflow (00:00 KST) and manual dispatch run on main only. The PR contract job
 does not use Google credentials, download models or start Colab.
 
 - Scan both game entry pages, current news and visible wiki. Verify matching
@@ -38,7 +38,7 @@ creating pull requests. Optional TRANSLATION_UPDATE_TOKEN can be used for
 a scoped token with contents and pull-request write access (and to trigger
 normal PR CI). No secret is stored in source.
 
-At most 200 unresolved rows per run; long/multiline and numeric shorthand
+At most 200 unresolved model rows per run by default; the existing workflow reads the positive integer repository variable `RO_TRANSLATION_LIMIT` to adjust the limit. An invalid setting fails planning rather than silently ignoring the limit; long/multiline and numeric shorthand
 requiring review are deferred and reported by record ID. An existing open
 candidate PR or manual translation task delays only final integration. Source
 extraction, model review and GPU cleanup continue independently. Complete
