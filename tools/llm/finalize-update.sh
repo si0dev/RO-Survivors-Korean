@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reconcile verified results against the newest source and translation data.
+# Reconcile verified results against current sources and publish only translation data.
 # Only this short publication phase is serialized by the workflow.
 set -euo pipefail
 umask 077
@@ -20,9 +20,11 @@ manual_count() {
 }
 
 [[ "$(manual_count)" == 0 ]] || defer
+# Preserve any already-open legacy reviewed candidate during migration.
 [[ "$(open_auto_prs)" == 0 ]] || defer
+published=$(mktemp -d "$RUNNER_TEMP/ro-finalize-release.XXXXXX")
+trap 'rm -rf "$published"' EXIT
 
-branch="automation/translation-update-$GITHUB_RUN_ID"
 for attempt in 1 2 3; do
   if [[ "$attempt" != 1 ]]; then
     git restore --source=HEAD --staged --worktree translations/
@@ -30,12 +32,19 @@ for attempt in 1 2 3; do
   git fetch --no-tags origin refs/heads/main
   latest=$(git rev-parse FETCH_HEAD)
   git switch --detach "$latest"
+  git fetch --no-tags origin refs/heads/translation-data
+  release=$(git rev-parse FETCH_HEAD)
+  git show "$release:ko.json" > "$published/ko.json"
+  git show "$release:manifest.json" > "$published/manifest.json"
 
   node tools/llm/extract-update.mjs "$UPDATE_DIR/current-game.json" --all
   node tools/extract-wiki.mjs --output "$UPDATE_DIR/current-wiki.json" --all
-  node tools/llm/update.mjs apply-current "$UPDATE_DIR" "$LLM_DIR"
+  node tools/llm/update.mjs apply-current "$UPDATE_DIR" "$LLM_DIR" "$published"
   count=$(node -p 'require(process.env.UPDATE_DIR+"/summary.json").candidates')
-  if [[ "$count" == 0 ]]; then
+  npm run build
+  # Validate the exact previous publication before committing anything.
+  node tools/publish-data.mjs "$published"
+  if [[ "$count" == 0 ]] && cmp -s dist/published/ko.json "$published/ko.json" && cmp -s dist/published/manifest.json "$published/manifest.json"; then
     git fetch --no-tags origin refs/heads/main
     if [[ "$(git rev-parse FETCH_HEAD)" != "$latest" ]]; then
       echo "Main changed during comparison; retrying from the new head ($attempt/3)."
@@ -48,45 +57,76 @@ for attempt in 1 2 3; do
   fi
 
   npm test
-  npm run build
   node --check dist/ro-ko.user.js
   node tools/extract-wiki.mjs --verify
   expected=$(node -p 'require(process.env.UPDATE_DIR+"/summary.json").build')
   test "$(node tools/llm/extract-update.mjs --build-only)" = "$expected"
 
+  git add translations/
+  # A production model is never authorized to change engine, code, CI or policy.
+  if git diff --cached --name-only | grep -Ev '^translations/(catalog|common|game-talents-fixed|game-talents-variable-a|game-talents-variable-b|wiki-fixed|wiki-variable|news)\.json$' | grep . >/dev/null; then
+    echo '::error::Automatic candidate contains a non-translation path.'
+    exit 1
+  fi
+  git diff --quiet
+  node --input-type=module <<'JS'
+import {readFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import assert from 'node:assert/strict';
+const old=name=>JSON.parse(execFileSync('git',['show','HEAD:translations/'+name+'.json'],{encoding:'utf8'}));
+const next=name=>JSON.parse(readFileSync('translations/'+name+'.json','utf8'));
+function policy(catalog){
+ delete catalog.parts.extra.version;
+ delete catalog.parts.extra.gameBuild;
+ return catalog;
+}
+assert.deepEqual(policy(next('catalog')),policy(old('catalog')),'Automatic publication changed catalog policy');
+const common=old('common');
+for(const [id,record] of Object.entries(next('common')))assert.deepEqual(record,common[id],'Automatic publication changed an approved shared translation');
+JS
   git fetch --no-tags origin refs/heads/main
   if [[ "$(git rev-parse FETCH_HEAD)" != "$latest" ]]; then
     echo "Main changed during final validation; retrying from the new head ($attempt/3)."
     continue
   fi
+  git fetch --no-tags origin refs/heads/translation-data
+  if [[ "$(git rev-parse FETCH_HEAD)" != "$release" ]]; then
+    echo "Published data changed during final validation; retrying ($attempt/3)."
+    continue
+  fi
   [[ "$(manual_count)" == 0 ]] || defer
   [[ "$(open_auto_prs)" == 0 ]] || defer
 
-  git switch -C "$branch" "$latest"
-  git add translations/
-  if git diff --cached --quiet; then
-    output deferred false
-    output committed false
-    output count 0
-    exit 0
+  if ! git diff --cached --quiet; then
+    git config user.name "github-actions[bot]"
+    git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+    git commit -m "Publish verified Korean translation data"
+    gh auth setup-git
+    if ! git push origin HEAD:refs/heads/main; then
+      git fetch --no-tags origin refs/heads/main
+      if [[ "$(git rev-parse FETCH_HEAD)" != "$latest" ]]; then
+        echo "Main changed at publication; retrying ($attempt/3)."
+        continue
+      fi
+      output retryable true
+      exit 1
+    fi
   fi
-  git config user.name "github-actions[bot]"
-  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-  git commit -m "Prepare verified Korean translation update"
-  gh auth setup-git
-  old=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
-  git push --force-with-lease="refs/heads/$branch:$old" origin "HEAD:refs/heads/$branch"
-  test "$(git ls-remote origin "refs/heads/$branch" | cut -f1)" = "$(git rev-parse HEAD)"
-  summary=$(node -p 'const s=require(process.env.UPDATE_DIR+"/summary.json"); "Build "+s.build+"; memory "+s.memory+"; model candidates "+s.model+"; conflict/source skips "+s.skipped.length+"; unresolved "+s.unresolved.length')
-  if ! gh pr create --draft --base main --head "$branch" --title "Korean translation update" --body "$summary. Review this exact commit, then use publish-reviewed in Automatic translation update. Live sources and main are rechecked before a non-forced fast-forward."; then
-    output retryable true
-    exit 1
-  fi
-  output deferred false
-  output committed true
-  output count "$count"
-  exit 0
+  # Pushes made by GITHUB_TOKEN do not trigger the existing deployment CI.
+  # If dispatch fails, a later run compares the real published data again.
+  for dispatch_attempt in 1 2 3; do
+    if gh workflow run ci.yml --ref main; then
+      output deferred false
+      output committed true
+      output count "$count"
+      exit 0
+    fi
+    sleep 5
+  done
+  echo '::error::Verified management data retained; deployment dispatch failed.'
+  output retryable true
+  exit 1
 done
 
-echo "Main changed during all finalization attempts; retaining verified results privately." >&2
+echo "Main or published data changed during all finalization attempts; retaining verified results privately." >&2
 defer
