@@ -496,7 +496,7 @@ jobs:
         id: publish
         if: steps.gate.outputs.ready == 'true'
         env:
-          GH_TOKEN: ${{ secrets.TRANSLATION_UPDATE_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
           RECOVERED: ${{ needs.inventory.outputs.recovered }}
         run: bash tools/llm/finalize-update.sh
@@ -522,7 +522,6 @@ jobs:
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
           GH_TOKEN: ${{ github.token }}
-          COMMITTED: ${{ needs.finish.outputs.committed }}
           DEFERRED: ${{ needs.finish.outputs.deferred }}
           FINISH: ${{ needs.finish.result }}
           RECOVERED: ${{ needs.inventory.outputs.recovered }}
@@ -545,7 +544,7 @@ jobs:
             fi
           fi
           bash tools/llm/drive-transfer.sh prune
-          # Drain further sealed results after a recovered batch was a no-op.
+          # Drain further sealed results after successful recovery.
           # The existing state job serializes discovery; this never starts a
           # fresh translation inventory or a GPU.
           if [[ "$RECOVERED" == true && "$FINISH" == success && "$DEFERRED" != true ]]; then
