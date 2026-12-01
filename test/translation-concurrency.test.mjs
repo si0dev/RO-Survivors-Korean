@@ -83,7 +83,8 @@ test('10 main movement retries comparison from the new head',async()=>{
  assert.match(finalizer,/Main changed during final validation; retrying/);
  assert.match(finalizer,/continue/);
  assert.match(ci,/Automatic candidate is stale/);
- assert.match(finalizer,/gh pr create --draft/);
+ assert.match(finalizer,/git push origin HEAD:refs\/heads\/main/);
+ assert.doesNotMatch(finalizer,/gh pr create|--force/);
  const reviewed=await readFile(new URL('../tools/llm/publish-reviewed.sh',import.meta.url),'utf8');
  assert.match(reviewed,/git push origin "\$APPROVED_SHA:refs\/heads\/main"/);
  assert.match(reviewed,/git diff --cached --quiet "\$APPROVED_SHA" -- translations\//);
@@ -110,7 +111,7 @@ test('13 waiting results do not retain GPU sessions',()=>{
  assert.ok(upload.indexOf('remote/deferred/finalization')>=0);
  assert.ok(upload.indexOf('remote/deferred/finalization')<upload.indexOf('rc copyto "$local_dir/$file"'));
  assert.match(workflow,/Seal the result for plans that do not need models/);
- assert.ok(finalizer.indexOf('gh pr create')<finalizer.indexOf('output committed true'));
+ assert.ok(finalizer.indexOf('gh workflow run ci.yml')<finalizer.indexOf('output committed true'));
 });
 
 test('14 completion cleans temporary data and preserves manual deletion',async()=>{
