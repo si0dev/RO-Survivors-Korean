@@ -1,4 +1,5 @@
 name: Automatic translation update
+# Last explicit production update request: game Beta 0.9.1 (2026-11-30)
 on:
   workflow_dispatch:
     inputs:
