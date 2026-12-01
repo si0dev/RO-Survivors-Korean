@@ -89,3 +89,19 @@ test('a partial verified batch retains independent successes but rejects corrupt
  await assert.rejects(assemble(p,[first,first]),/INCOMPLETE_MODEL_RESULTS/);
  await assert.rejects(assemble(p,[{...first,id:'unknown'}]),/INCOMPLETE_MODEL_RESULTS/);
 });
+
+test('release baseline detects unpublished management data and prevents retranslating deployed or retired records',async()=>{
+ const [a,b,c,d]=await Promise.all(['Alpha','Beta','Gamma','Delta'].map((en,i)=>identify({kind:'ui',key:'release-'+i,en})));
+ const record=(row,ko)=>({sourceHash:row.sourceHash,ko,placeholders:[]});
+ const entries={[a.id]:record(a,'관리 번역')};
+ const publishedEntries={[a.id]:record(a,'이전 번역'),[b.id]:record(b,'배포 번역')};
+ const retired={[c.id]:c.sourceHash};
+ const game={build:'one',rows:[b,c,d],observed:[a,b,c,d].map(({id,sourceHash,kind})=>({id,sourceHash,kind}))};
+ const p=await plan(game,{build:'one',rows:[]},entries,{},{publishedEntries,retired});
+ assert.deepEqual(p.deployment.pending.map(r=>r.id),[a.id]);
+ assert.deepEqual(p.deployment.conflicts.map(r=>r.id),[b.id]);
+ assert.deepEqual(p.pending.map(r=>r.source),['Delta']);
+ const result=await assemble(p,[{id:p.pending[0].id,ko:'델타',status:'MODEL_VERIFIED'}]);
+ assert.deepEqual(result.rows.map(r=>r.id),[d.id]);
+ assert.deepEqual(result.unresolved.map(r=>r.reason).sort(),['DEPLOYED_SOURCE_CONFLICT','RETIRED_SOURCE']);
+});
