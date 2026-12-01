@@ -7,7 +7,7 @@ import {compareTranslationVersions} from '../src/session.mjs';
 const payload = ({version,...data})=>JSON.stringify(data);
 export async function validatePublication({raw,manifest}){
   const old=validateRecords(JSON.parse(raw));
-  if(manifest.schema!==1||manifest.file!=='ko.json'||manifest.translationVersion!==old.version||manifest.translationHash!==await sha256(raw))throw Error('Invalid previous publication');
+  if(manifest.schema!==1||manifest.file!=='ko.json'||manifest.translationVersion!==old.version||manifest.gameBuild!==old.gameBuild||manifest.translationHash!==await sha256(raw))throw Error('Invalid previous publication');
   return old;
 }
 export async function preparePublication(pack,previous=null,retired={},versionFloor='0.4.0'){
