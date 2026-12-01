@@ -223,9 +223,78 @@ for item in json.load(open(sys.argv[1])):
 PY
     while IFS= read -r old; do
       [[ "$old" != "$GITHUB_RUN_ID" ]] || continue
-      # The cleanup caller supplies a read-only GitHub token. If a run was
-      # removed or cannot be verified, leave it for explicit cleanup.
-      if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$old" > "$tmp/run.json" 2>/dev/null; then continue; fi
+      # A deleted run may leave encrypted transfers behind. Only an explicit,
+      # repeated 404 under a working repository credential can establish absence.
+      endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$old"
+      if ! gh api "$endpoint" > "$tmp/run.json" 2>"$tmp/gh-error"; then
+        grep -Eq '\(HTTP 404\)
+      rc lsf "$root/$old" --recursive --files-only
+      threshold=24
+      if grep -Fxq 'deferred/finalization' "$tmp/stdout"; then threshold=168; fi
+      if python3 - "$tmp/run.json" "$threshold" <<'PY'
+import datetime,json,sys
+r=json.load(open(sys.argv[1]))
+t=datetime.datetime.fromisoformat(r["updated_at"].replace("Z","+00:00"))
+sys.exit(0 if r["status"]=="completed" and datetime.datetime.now(datetime.timezone.utc)-t>=datetime.timedelta(hours=int(sys.argv[2])) else 1)
+PY
+      then remove_run "$old"; fi
+    done < "$tmp/runs"
+    ;;
+  *) exit 2;;
+esac
+if [[ "$op" != state-count && "$op" != find-deferred && "$op" != list-retained ]]; then
+  echo "Private transfer $op complete"
+fi
+ "$tmp/gh-error" || continue
+        gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$tmp/current-run.json" 2>/dev/null || continue
+        if ! python3 - "$tmp/current-run.json" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" <<'PY'
+import json,sys
+r=json.load(open(sys.argv[1]))
+sys.exit(0 if str(r.get("id"))==sys.argv[3] and r.get("repository",{}).get("full_name")==sys.argv[2] else 1)
+PY
+        then continue; fi
+        # Use file timestamps, never mutable folder timestamps. An orphan gets
+        # the longest retention window; leave unknown files untouched.
+        if ! rc lsjson "$root/$old" --recursive --files-only; then continue; fi
+        if ! python3 - "$tmp/stdout" <<'PY'
+import datetime,json,re,sys
+try:
+    cutoff=datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=7)
+    files=json.load(open(sys.argv[1]))
+    allowed=r"(?:input/update-plan\.enc|result/update-result\.enc|deferred/finalization|audit/manifest\.json|audit/batch-[0-9]{4}\.enc)"
+    assert isinstance(files,list)
+    for item in files:
+        assert not item.get("IsDir") and re.fullmatch(allowed,item["Path"])
+        modified=datetime.datetime.fromisoformat(item["ModTime"].replace("Z","+00:00"))
+        assert modified<=cutoff
+except Exception:
+    sys.exit(1)
+PY
+        then continue; fi
+        if gh api "$endpoint" > "$tmp/run.json" 2>"$tmp/gh-error"; then continue; fi
+        grep -Eq '\(HTTP 404\)
+      rc lsf "$root/$old" --recursive --files-only
+      threshold=24
+      if grep -Fxq 'deferred/finalization' "$tmp/stdout"; then threshold=168; fi
+      if python3 - "$tmp/run.json" "$threshold" <<'PY'
+import datetime,json,sys
+r=json.load(open(sys.argv[1]))
+t=datetime.datetime.fromisoformat(r["updated_at"].replace("Z","+00:00"))
+sys.exit(0 if r["status"]=="completed" and datetime.datetime.now(datetime.timezone.utc)-t>=datetime.timedelta(hours=int(sys.argv[2])) else 1)
+PY
+      then remove_run "$old"; fi
+    done < "$tmp/runs"
+    ;;
+  *) exit 2;;
+esac
+if [[ "$op" != state-count && "$op" != find-deferred && "$op" != list-retained ]]; then
+  echo "Private transfer $op complete"
+fi
+ "$tmp/gh-error" || continue
+        remove_run "$old"
+        echo "Expired orphaned private transfer removed"
+        continue
+      fi
       rc lsf "$root/$old" --recursive --files-only
       threshold=24
       if grep -Fxq 'deferred/finalization' "$tmp/stdout"; then threshold=168; fi
