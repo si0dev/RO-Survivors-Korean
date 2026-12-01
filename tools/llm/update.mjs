@@ -2,17 +2,41 @@ import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {identify,placeholders} from '../../src/core.mjs';
+import {identify,placeholders,approvedSourceIndex,resolvedRecord,wikiTranslationLookup} from '../../src/core.mjs';
 import {loadCatalog,mergeRecords,saveParts} from '../records.mjs';
 import {buildMemory} from './memory.mjs';
 import {translationIssue} from '../translation-quality.mjs';
+import {validatePublication} from '../publish-data.mjs';
 const read=async p=>JSON.parse(await readFile(p,'utf8'));
 const write=async(p,v)=>writeFile(p,JSON.stringify(v,null,2)+'\n',{mode:0o600});
 const recordHash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-export async function plan(game,wiki,entries,decisions={},{limit=200}={}){
+export async function plan(game,wiki,entries,decisions={},{limit=200,publishedEntries,retired={}}={}){
  if(!Number.isSafeInteger(limit)||limit<1)throw Error('INVALID_TRANSLATION_LIMIT');
  if(!game.build||game.build!==wiki.build)throw Error('SOURCE_BUILD_MISMATCH');
  const memory=buildMemory(entries,decisions),seen=new Map(),rows=[],pending=[],reused=[],deferred=[];
+ const deployment={pending:[],conflicts:[]};
+ const managedIndex=approvedSourceIndex(entries),releasedIndex=approvedSourceIndex(publishedEntries??{});
+ const managedWiki=wikiTranslationLookup({entries}),releasedWiki=wikiTranslationLookup({entries:publishedEntries??{}});
+ function current(row,records,index,wiki){
+  if(row.kind==='wiki')return wiki[row.sourceHash]??null;
+  const record=resolvedRecord(row,records,index);
+  return record?.sourceHash===row.sourceHash?record.ko:null;
+ }
+ const managed=row=>current(row,entries,managedIndex,managedWiki);
+ const released=row=>current(row,publishedEntries??{},releasedIndex,releasedWiki);
+ if(publishedEntries!==undefined){
+  const observed=new Map();
+  for(const row of [...(game.observed??game.rows),...(wiki.observed??wiki.rows)]){
+   if(!/^[a-f0-9]{64}$/.test(row.id)||!/^[a-f0-9]{64}$/.test(row.sourceHash))throw Error('INVALID_OBSERVED_SOURCE');
+   if(observed.has(row.id)&&observed.get(row.id).sourceHash!==row.sourceHash)throw Error('SOURCE_CONFLICT');
+   observed.set(row.id,row);
+  }
+  for(const {id,sourceHash,kind} of observed.values()){
+   const row={id,sourceHash,kind},m=managed(row),p=released(row);
+   if(m!==null&&m!==p)deployment.pending.push(row);
+   else if(m===null&&p!==null&&retired[id]!==sourceHash)deployment.conflicts.push(row);
+  }
+ }
  for(const row of [...game.rows,...wiki.rows]){
   const r=await identify(row);
   if(row.id!==r.id||row.sourceHash!==r.sourceHash)throw Error('SOURCE_ID_MISMATCH');
@@ -21,14 +45,18 @@ export async function plan(game,wiki,entries,decisions={},{limit=200}={}){
    continue;
   }
   seen.set(r.id,r.sourceHash);
-  if(entries[r.id]?.sourceHash===r.sourceHash)continue;
+  if(entries[r.id]?.sourceHash===r.sourceHash||(publishedEntries!==undefined&&managed(r)!==null))continue;
   const source=r.en??r.key;
   if(typeof source!=='string'||!source.trim())throw Error('EMPTY_SOURCE');
   const id=String(rows.length+1);
   const existing=entries[r.id];
   rows.push({id,record:{kind:r.kind,key:r.key,en:r.en,sourceHash:r.sourceHash,id:r.id,baseline:existing?{recordHash:recordHash(existing)}:null}});
   const exact=memory.lookupReusable(source,r.kind);
-  if(exact!==null&&!translationIssue(source,exact)){
+  if(retired[r.id]===r.sourceHash){
+   deferred.push({id,status:'RETIRED_SOURCE'});
+  }else if(publishedEntries!==undefined&&released(r)!==null){
+   deferred.push({id,status:'DEPLOYED_SOURCE_CONFLICT'});
+  }else if(exact!==null&&!translationIssue(source,exact)){
    reused.push({id,ko:exact,status:'APPROVED_MEMORY'});
   }else if(source==='1M'){
    deferred.push({id,status:'NUMERIC_SHORTHAND'});
@@ -39,7 +67,7 @@ export async function plan(game,wiki,entries,decisions={},{limit=200}={}){
    pending.push({id,source,context,terms:memory.terms(source)});
   }
  }
- return {build:game.build,rows,pending,reused,deferred};
+ return {build:game.build,rows,pending,reused,deferred,deployment};
 }
 export async function assemble(plan,verified){
  const expected=new Set(plan.pending.map(r=>r.id));
@@ -116,14 +144,16 @@ export async function apply(work){
  return approved.length;
 }
 async function main(){
- const [mode,dir,llmdir]=process.argv.slice(2);
+ const [mode,dir,llmdir,publishedDir]=process.argv.slice(2);
  if(mode==='plan'){
   const catalog=await loadCatalog(),entries=mergeRecords(catalog.base,catalog.extra).entries;
-  const p=await plan(await read(join(dir,'game.json')),await read(join(dir,'wiki.json')),entries,catalog.decisions,{limit:Number(process.env.RO_TRANSLATION_LIMIT??'200')});
+  const publishedEntries=publishedDir?(await validatePublication({raw:await readFile(join(publishedDir,'ko.json'),'utf8'),manifest:await read(join(publishedDir,'manifest.json'))})).entries:undefined;
+  const {retired={}}=await read('translations/catalog.json');
+  const p=await plan(await read(join(dir,'game.json')),await read(join(dir,'wiki.json')),entries,catalog.decisions,{limit:Number(process.env.RO_TRANSLATION_LIMIT??'200'),publishedEntries,retired});
   await mkdir(llmdir,{recursive:true,mode:0o700});
   await write(join(dir,'plan.json'),p);
   await write(join(llmdir,'pending.json'),p.pending);
-  console.log('LLM_PLAN '+JSON.stringify({build:p.build,missing:p.rows.length,reused:p.reused.length,pending:p.pending.length,deferred:p.deferred.length}));
+  console.log('LLM_PLAN '+JSON.stringify({build:p.build,missing:p.rows.length,reused:p.reused.length,pending:p.pending.length,deferred:p.deferred.length,publicationPending:p.deployment.pending.length,publicationConflicts:p.deployment.conflicts.length}));
  }else if(mode==='apply'||mode==='apply-current'){
   const p=await read(join(dir,'plan.json'));
   const verified=p.pending.length?await read(join(llmdir,'verified.json')):[];
