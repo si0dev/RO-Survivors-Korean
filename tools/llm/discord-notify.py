@@ -65,6 +65,9 @@ def main():
         count, pr = args
         if int(count) > 0 and re.fullmatch(r"https://github\.com/si0dev/RO-Survivors-Korean/pull/[0-9]+", pr):
             send("번역 반영 후보 생성", f"반영 후보 {int(count)}개 · 검토 대기\n[번역 PR]({pr})")
+    elif stage == "manual-review":
+        count=int(args[0])
+        if count>0:send("자동 번역 수동 검토 필요",f"동일 원문 품질 검증 한도에 도달한 항목 {count}개. 기존 번역 및 배포는 유지됩니다.")
     elif stage == "failure":
         send("자동 번역: 관리자 개입 필요", "자동 복구가 완료되지 않았습니다. 실패 단계: " + ", ".join(args))
     elif stage == "publication":

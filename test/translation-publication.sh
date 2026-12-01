@@ -118,7 +118,7 @@ SH
 done
 
 # Test the unattended path against a real remote, without real game/Drive access.
-for scenario in success manual policy-change invalid race; do
+for scenario in success manual policy-change invalid race review-only invalid-review-state; do
   box="$tmp/auto-$scenario"
   mkdir -p "$box/bin" "$box/runner" "$box/update" "$box/llm"
   git init -q --bare --initial-branch=main "$box/origin"
@@ -152,6 +152,13 @@ JS
 import {readFileSync,writeFileSync} from 'node:fs';
 if(process.argv[2]!=='apply-current')process.exit(1);
 const path='translations/catalog.json',catalog=JSON.parse(readFileSync(path));
+if(process.env.TEST_MODE==='review-only'||process.env.TEST_MODE==='invalid-review-state'){
+ const state={['a'.repeat(64)]:{sourceHash:'b'.repeat(64),attempts:['8','9']}};
+ catalog.reviewHolds=process.env.TEST_MODE==='invalid-review-state'?{bad:{sourceHash:'b'.repeat(64),attempts:['8','9']}}:state;
+ writeFileSync(path,JSON.stringify(catalog));
+ writeFileSync(process.env.UPDATE_DIR+'/summary.json',JSON.stringify({build:'fixture',candidates:0,memory:0,model:0,skipped:[],unresolved:[],reviewState:state,manualReview:1}));
+ process.exit(0);
+}
 catalog.parts.extra.version='1.0.1';
 catalog.parts.extra.gameBuild='fixture';
 if(process.env.TEST_MODE==='policy-change')catalog.retired={bad:'bad'};
@@ -160,7 +167,12 @@ writeFileSync('translations/game-talents-fixed.json','{"fixture":"검증"}');
 writeFileSync(process.env.UPDATE_DIR+'/summary.json','{"build":"fixture","candidates":1,"memory":0,"model":1,"skipped":[],"unresolved":[]}');
 JS
     cat > tools/publish-data.mjs <<'JS'
+import {mkdirSync,copyFileSync} from 'node:fs';
 if(process.env.TEST_MODE==='invalid')process.exit(1);
+if(['review-only','invalid-review-state'].includes(process.env.TEST_MODE)){
+ mkdirSync('dist/published',{recursive:true});
+ for(const name of ['ko.json','manifest.json'])copyFileSync(process.argv[2]+'/'+name,'dist/published/'+name);
+}
 console.log('Updated translation 1.0.1');
 JS
     cat > package.json <<'JSON'
@@ -200,7 +212,7 @@ SH
     export PATH="$box/bin:$PATH" TEST_MODE="$scenario" TEST_RIVAL="$rival" TEST_LOG="$box/log"
     export GITHUB_REPOSITORY=si0dev/RO-Survivors-Korean GITHUB_RUN_ID=9 RUNNER_TEMP="$box/runner" GITHUB_OUTPUT="$box/output" UPDATE_DIR="$box/update" LLM_DIR="$box/llm"
     : > "$TEST_LOG"; : > "$GITHUB_OUTPUT"
-    if [[ "$scenario" == policy-change || "$scenario" == invalid ]]; then
+    if [[ "$scenario" == policy-change || "$scenario" == invalid || "$scenario" == invalid-review-state ]]; then
       if bash "$root/tools/llm/finalize-update.sh"; then exit 1; fi
     else
       bash "$root/tools/llm/finalize-update.sh"
@@ -213,7 +225,13 @@ SH
         test "$(git --git-dir="$box/origin" show "$actual:translations/game-talents-fixed.json")" = '{"fixture":"검증"}'
         grep -Fq 'workflow run ci.yml --ref main' "$TEST_LOG"
         ;;
-      manual|policy-change|invalid)
+      review-only)
+        test "$(git --git-dir="$box/origin" rev-parse "$actual^")" = "$base"
+        test "$(git --git-dir="$box/origin" diff --name-only "$base" "$actual")" = translations/catalog.json
+        test ! -s "$TEST_LOG"
+        grep -Fxq 'manual_review=1' "$GITHUB_OUTPUT"
+        ;;
+      manual|policy-change|invalid|invalid-review-state)
         test "$actual" = "$base"
         test ! -s "$TEST_LOG"
         ;;

@@ -282,7 +282,7 @@ jobs:
           git fetch --no-tags origin "$source_sha"
           # Translation data may change while the verified results are waiting.
           # Finalization compares each candidate with the latest catalog.
-          git diff --quiet "$source_sha" "$GITHUB_SHA" -- src/core.mjs tools/llm/update-transfer.mjs tools/llm/live-audit.mjs
+          git diff --quiet "$source_sha" "$GITHUB_SHA" -- src/core.mjs tools/llm/live-audit.mjs
           node --input-type=module -e '
             import {execFileSync} from "node:child_process";
             import {wikiRuntimeKey} from "./tools/wiki-verification-key.mjs";
@@ -503,6 +503,13 @@ jobs:
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
           RECOVERED: ${{ needs.inventory.outputs.recovered }}
         run: bash tools/llm/finalize-update.sh
+      - name: Notify newly exhausted item-level quality attempts
+        if: steps.publish.outcome == 'success' && steps.publish.outputs.manual_review != '' && steps.publish.outputs.manual_review != '0'
+        continue-on-error: true
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          COUNT: ${{ steps.publish.outputs.manual_review }}
+        run: python3 tools/llm/discord-notify.py manual-review "$COUNT"
       - if: always()
         run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
   discard:

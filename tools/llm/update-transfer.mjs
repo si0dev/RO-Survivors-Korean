@@ -1,5 +1,5 @@
 // Seal only the immutable production plan and verified results across jobs.
-import {readFile,writeFile,mkdir} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {seal,unseal} from './live-audit.mjs';
 import {assemble} from './update.mjs';
@@ -33,6 +33,7 @@ else if(mode==='unpack-plan'){
  await write(join(llm,'previous-verified.json'),previous);
  await write(join(llm,'pending.json'),pending);
  // Never mistake the preceding provider's file for a fresh result.
+ await rm(join(llm,'verified.json'),{force:true});
  console.log(pending.length);
 }else if(mode==='merge-resume'){
  const p=await read(join(src,'plan.json'));

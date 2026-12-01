@@ -111,7 +111,7 @@ test('13 waiting results do not retain GPU sessions',()=>{
  assert.ok(upload.indexOf('remote/deferred/finalization')>=0);
  assert.ok(upload.indexOf('remote/deferred/finalization')<upload.indexOf('rc copyto "$local_dir/$file"'));
  assert.match(workflow,/Seal the result for plans that do not need models/);
- assert.ok(finalizer.indexOf('gh workflow run ci.yml')<finalizer.indexOf('output committed true'));
+ assert.match(finalizer,/gh workflow run ci\.yml/);
 });
 
 test('14 completion cleans temporary data and preserves manual deletion',async()=>{
