@@ -5,14 +5,18 @@ import {sha256,validateRecords} from '../src/core.mjs';
 import {compareTranslationVersions} from '../src/session.mjs';
 
 const payload = ({version,...data})=>JSON.stringify(data);
+export async function validatePublication({raw,manifest}){
+  const old=validateRecords(JSON.parse(raw));
+  if(manifest.schema!==1||manifest.file!=='ko.json'||manifest.translationVersion!==old.version||manifest.translationHash!==await sha256(raw))throw Error('Invalid previous publication');
+  return old;
+}
 export async function preparePublication(pack,previous=null,retired={},versionFloor='0.4.0'){
   validateRecords(pack);
   if(!/^\d+\.\d+\.\d+$/.test(versionFloor))throw Error('Invalid publication version floor');
   const sourceHash=await sha256(payload(pack));
   if(previous){
     const {raw,manifest}=previous;
-    const old=validateRecords(JSON.parse(raw));
-    if(manifest.schema!==1||manifest.file!=='ko.json'||manifest.translationVersion!==old.version||manifest.translationHash!==await sha256(raw))throw Error('Invalid previous publication');
+    const old=await validatePublication(previous);
     if(await sha256(payload(old))===sourceHash&&compareTranslationVersions(manifest.translationVersion,versionFloor)>=0)return {raw,manifest,changed:false};
     for(const [id,record] of Object.entries(old.entries)){
       if(!Object.hasOwn(pack.entries,id)&&(!Object.hasOwn(retired,id)||retired[id]!==record.sourceHash))throw Error('Unapproved translation removal: '+id);
