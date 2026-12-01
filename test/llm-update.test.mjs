@@ -200,3 +200,26 @@ test('structural manual holds are distinguished from a batch capacity limit',asy
  const p=await plan({build:'one',rows:[a,b,c]},{build:'one',rows:[]},{},{},{limit:1});
  assert.deepEqual(p.deferred.map(r=>r.status),['BATCH_LIMIT','MANUAL_REVIEW']);
 });
+
+test('fresh inventory does not infer again for valid sealed results awaiting manual finalization',async()=>{
+ const [a,b]=await Promise.all(['Damage +2','Damage +3'].map((en,i)=>identify({kind:'ui',key:'retained-'+i,en})));
+ const game={build:'one',rows:[a,b]},wiki={build:'one',rows:[]};
+ const old=await plan(game,wiki,{});
+ const work=await assemble(old,[{id:old.pending[0].id,ko:'피해 +2',status:'MODEL_VERIFIED'}]);
+ const retained=work.rows.map(({id,sourceHash,baseline,ko})=>({id,sourceHash,baseline,ko}));
+ const fresh=await plan(game,wiki,{},{},{retained});
+ assert.deepEqual(fresh.pending.map(r=>r.source),['Damage +3']);
+ assert.equal(fresh.deferred[0].status,'VERIFIED_AWAITING_FINALIZATION');
+ const changed=await identify({kind:'ui',key:a.key,en:'Damage +4'});
+ const next=await plan({build:'two',rows:[changed,b]},{build:'two',rows:[]},{},{},{retained});
+ assert.deepEqual(next.pending.map(r=>r.source),['Damage +4','Damage +3']);
+ const bad=await plan(game,wiki,{},{},{retained:[{...retained[0],ko:'피해 +99'}]});
+ assert.equal(bad.pending.length,2);
+});
+
+test('no-op inventory does not require another finalization scan',async()=>{
+ const p=await plan({build:'one',rows:[]},{build:'one',rows:[]},{},{},{publicationRequired:false});
+ assert.equal(p.needsFinalization,false);
+ const q=await plan({build:'one',rows:[]},{build:'one',rows:[]},{},{},{publicationRequired:true});
+ assert.equal(q.needsFinalization,true);
+});
