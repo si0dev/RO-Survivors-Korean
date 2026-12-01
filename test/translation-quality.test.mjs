@@ -51,3 +51,28 @@ test('foreign-script results cannot pass model approval',async()=>{
  assert.equal(r.rows.length,0);
  assert.equal(r.unresolved.length,1);
 });
+
+test('final quality gate holds a numeric error without discarding independent verified rows',async()=>{
+ const a=await identify({kind:'ui',key:'quality-a',en:'Damage +2%'}),b=await identify({kind:'ui',key:'quality-b',en:'Damage +3%'});
+ const p=await plan({build:'one',rows:[a,b]},{build:'one',rows:[]},{});
+ const result=await assemble(p,[{id:p.pending[0].id,ko:'피해 +2%',status:'MODEL_VERIFIED'},{id:p.pending[1].id,ko:'피해 +4%',status:'MODEL_VERIFIED'}]);
+ assert.deepEqual(result.rows.map(r=>r.id),[a.id]);
+ assert.equal(result.unresolved[0].reason,'NUMERIC_MISMATCH');
+});
+
+test('manual import rejects an approved row with a changed numeric value',async()=>{
+ const {mkdtemp,cp,writeFile,rm,readFile}=await import('node:fs/promises');
+ const {join}=await import('node:path'),{tmpdir}=await import('node:os');
+ const {fileURLToPath}=await import('node:url'),{spawnSync}=await import('node:child_process');
+ const dir=await mkdtemp(join(tmpdir(),'ro-manual-quality-'));
+ try{
+  await cp(new URL('../translations/',import.meta.url),join(dir,'translations'),{recursive:true});
+  const catalog=join(dir,'translations/catalog.json'),before=await readFile(catalog,'utf8');
+  const row=await identify({kind:'ui',key:'quality-manual',en:'Damage +2%',ko:'피해 +3%',approved:true});
+  await writeFile(join(dir,'work.json'),JSON.stringify({build:'one',rows:[row]}));
+  const result=spawnSync(process.execPath,[fileURLToPath(new URL('../tools/import.mjs',import.meta.url)),join(dir,'work.json'),'9.9.9'],{cwd:dir,encoding:'utf8'});
+  assert.notEqual(result.status,0);
+  assert.match(result.stderr,/NUMERIC_MISMATCH/);
+  assert.equal(await readFile(catalog,'utf8'),before);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
