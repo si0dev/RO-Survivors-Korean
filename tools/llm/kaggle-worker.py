@@ -1,5 +1,5 @@
 """Production Kaggle allocation and session-only cleanup."""
-import importlib,json,os,pathlib,tempfile,time,re,signal,sys
+import importlib,json,os,pathlib,tempfile,time,re,signal,sys,subprocess
 from urllib.parse import urlsplit,parse_qsl,urlunsplit,urlencode
 from kagglesdk.kernels.types.kernels_api_service import ApiGetKernelRequest,ApiCreateKernelSessionRequest,ApiCancelKernelSessionRequest
 from kagglesdk.common.types.operations_service import GetOperationRequest
@@ -111,57 +111,141 @@ def pending():
         assert set(r)=={"id","source","context","terms"} and re.fullmatch(r"[0-9]{1,6}",r["id"])
         assert isinstance(r["source"],str) and 0<len(r["source"])<=1200 and not re.search(r"[\r\n]",r["source"])
         assert isinstance(r["context"],str) and isinstance(r["terms"],dict)
+    hints=json.loads((pathlib.Path(os.environ["RO_KAGGLE_LLM_DIR"])/"kaggle-hints.json").read_text())
+    assert set(hints)=={r["id"] for r in rows},"KAGGLE_HINT_IDS"
+    for r in rows:
+        h=hints[r["id"]]
+        assert set(h)=={"terms","examples"} and isinstance(h["terms"],dict) and isinstance(h["examples"],list) and len(h["examples"])<=5
+        r.update(h)
     return rows
-def verify_production(report,expected,rows,run_id):
+def verify_wave(report,expected,rows,run_id,wave,previous):
     import pipeline
-    assert report["kind"]=="production_translation" and report["run_id"]==run_id
-    assert report["input_count"]==len(report["rows"])==len(rows)
-    assert [r["id"] for r in report["rows"]]==[r["id"] for r in rows]
+    assert report["kind"]=="supervised_wave" and report["run_id"]==run_id and report["round"]==wave
+    assert report["input_count"]==len(rows)==len(report["selected"])
+    assert [r["id"] for r in report["selected"]]==[r["id"] for r in rows]
+    assert len(report["gpus"])==2 and all("T4" in g["name"] for g in report["gpus"].values())
     assets={a["key"]:a for m in expected for a in m["assets"] if a["kind"]=="model"}
     assert len(report["copies"])==3 and set(c["key"] for c in report["copies"])==set(assets)
     for c in report["copies"]:assert c["bytes"]==assets[c["key"]]["size"] and c["sha256"]==assets[c["key"]]["sha256"]
     assert [m["gpu"] for m in report["models"]]==[0,1,"0+1"]
     assert all(m["offloaded_layers"][0]==m["offloaded_layers"][1] and int(m["offloaded_layers"][0])>0 for m in report["models"])
     assert report["models"][2]["split"]=="60,40" and min(report["models"][2]["vram_by_gpu_mib"].values())>0
-    selected=[]
-    for row,raw in zip(rows,report["rows"]):
-        assert all(raw[k]==v for k,v in row.items()),"INPUT_ROW_MISMATCH"
-        assert raw["index_status"] in ("COMPLETED","ERROR") and raw["correction_status"] in ("COMPLETED","ERROR","SKIPPED")
-        assert all(isinstance(raw[k],str) for k in ("draft","corrected"))
-        verdict=raw["verdict"]
-        assert set(verdict)=={"original","corrected"} and all(v in ("ACCEPT","REJECT","ERROR","INVALID","SKIPPED") for v in verdict.values())
-        choice=pipeline.choose(raw,verdict)
-        assert choice==raw["selection"],"SELECTION_MISMATCH"
-        selected.append(choice)
-    assert report["verified"]==sum(r["status"]=="MODEL_VERIFIED" for r in selected)
-    # The same production policy as Colab: unresolved rows are not imported.
+    approved={}
+    for row,result in zip(rows,report["selected"]):
+        assert set(result)=={"id","ko","status"} and isinstance(result["ko"],str)
+        if result["status"]=="MODEL_VERIFIED":
+            assert all(pipeline.quality_checks(row["source"],result["ko"],row["terms"]).values()),"SUPERVISOR_INTEGRITY_FAILED"
+            approved[row["id"]]=result
+        else:assert result["status"]=="REVIEW_REQUIRED" and result["ko"]==""
+    assert all(approved.get(i)==r for i,r in previous.items()),"PREVIOUS_APPROVAL_CHANGED"
+    new=[r for i,r in approved.items() if i not in previous]
+    assert report["new"]==new,"WAVE_DELTA_MISMATCH"
+    assert isinstance(report["retry"],int) and 0<=report["retry"]<=len(rows)-len(approved)
+    assert wave<3 or report["retry"]==0
+    return approved
+def write_result(selected):
     output=pathlib.Path(os.environ["RO_KAGGLE_LLM_DIR"])/"verified.json"
-    # Only a completely validated batch may become visible to the CI artifact step.
     tmp=output.with_suffix(".tmp")
     tmp.write_text(json.dumps(selected,ensure_ascii=False),encoding="utf-8");tmp.chmod(0o600);tmp.replace(output)
-    log("KAGGLE_PRODUCTION_RESULT",{k:report[k] for k in ("input_count","verified","elapsed_seconds","stage_metrics","status_counts","stage_overlap_seconds")})
+def publish_wave(wave):
+    # Only the CI-side runner receives write credentials; the models cannot invoke this.
+    if os.environ.get("RO_KAGGLE_SMOKE")=="1":
+        # The synthetic smoke cannot publish or transfer synthetic records.
+        data=pathlib.Path(os.environ["RO_KAGGLE_LLM_DIR"])/"verified.json"
+        selected=json.loads(data.read_text())
+        approved={r["id"]:r for r in selected if r["status"]=="MODEL_VERIFIED"}
+        state=pathlib.Path(os.environ["RUNNER_TEMP"])/"kaggle-smoke-handoff.json"
+        previous=json.loads(state.read_text()) if state.exists() else {}
+        assert all(approved.get(i)==r for i,r in previous.items())
+        state.write_text(json.dumps(approved,ensure_ascii=False));state.chmod(0o600)
+        log("KAGGLE_SMOKE_HANDOFF",{"round":wave,"count":len(approved)})
+        return
+    env={k:v for k,v in os.environ.items() if k!="KAGGLE_API_TOKEN"}
+    subprocess.run(["bash",str(ROOT/"kaggle-publish.sh"),str(wave)],env=env,check=True)
 def execute(response,code,expected,rows,run_id):
     from jupyter_kernel_client import KernelClient
+    import supervisor
     base,token=endpoint(response)
     k=KernelClient(server_url=base,token=token)
+    def run(code,timeout):
+        result=k.execute(code,timeout=timeout,stop_on_error=True)
+        if any(o.get("output_type")=="error" for o in result.get("outputs",[])):raise RuntimeError("REMOTE_EXECUTION_FAILED")
+        output="".join("".join(o.get("text",[])) for o in result.get("outputs",[]) if o.get("output_type")=="stream" and o.get("name")=="stdout")
+        return output
     try:
         k.start(name="python3");log("JUPYTER_CONNECTED",True)
-        result=k.execute(code+"\nprint('RO_REPORT='+pathlib.Path('/tmp/ro-kaggle-production-report.json').read_text())",timeout=3600,stop_on_error=True)
-        output="".join("".join(o.get("text",[])) for o in result.get("outputs",[]) if o.get("output_type")=="stream" and o.get("name")=="stdout")
-        for line in output.splitlines():
-            if line.startswith("RO_REPORT="):
-                verify_production(json.loads(line[len("RO_REPORT="):]),expected,rows,run_id);return
-            if line.startswith("{"):
-                try:d=json.loads(line)
+        run("get_ipython().history_manager.enabled = False",30)
+        started=time.monotonic()
+        run(code,120)
+        approved={}
+        smoke=os.environ.get("RO_KAGGLE_SMOKE")=="1"
+        first_approved=set()
+        delivered=[]
+        repair_calls=set()
+        injected=set()
+        log("KAGGLE_TRANSLATION_TARGETS",len(rows))
+        for wave in range(4):
+            output=run("import json\nprint('RO_WAVE='+json.dumps(next(RO_ROUNDS),ensure_ascii=False))",3600)
+            lines=[line[len("RO_WAVE="):] for line in output.splitlines() if line.startswith("RO_WAVE=")]
+            assert len(lines)==1,"REMOTE_WAVE_UNAVAILABLE"
+            report=json.loads(lines[0])
+            # Only fixed reason/action enums and validated item IDs may reach public logs.
+            for line in output.splitlines():
+                if not line.startswith("{"):continue
+                try:item=json.loads(line)
                 except ValueError:continue
-                if "test_failed" in d:log("REMOTE_FAILED",d["test_failed"])
-        raise RuntimeError("REMOTE_REPORT_UNAVAILABLE")
+                if smoke and item.get("smoke_injected") in ("22","23","24","25") and item.get("model") in ("index","correct","verify") and type(item.get("call")) is int:
+                    injected.add((item["smoke_injected"],item["model"]))
+                    log("KAGGLE_SMOKE_INJECTED",{key:item[key] for key in ("smoke_injected","model","call")})
+                if smoke and item.get("smoke_repair") in ("22","23","25") and item.get("model") in ("index","correct") and type(item.get("call")) is int:
+                    repair_calls.add((item["smoke_repair"],item["model"]))
+                    log("KAGGLE_SMOKE_REPAIR",{key:item[key] for key in ("smoke_repair","model","call")})
+                if (item.get("id") in {r["id"] for r in rows} and item.get("round")==wave
+                        and item.get("reason") in supervisor.REASONS and item.get("target") in ("index","correct","verify","none")
+                        and item.get("action") in ("retry","hold")):
+                    log("KAGGLE_ITEM_FAILURE",{key:item[key] for key in ("id","round","reason","target","action")})
+            old=approved
+            approved=verify_wave(report,expected,rows,run_id,wave,old)
+            if smoke:
+                if wave==0:
+                    first_approved=set(approved)
+                    assert not first_approved.intersection({"22","23","24","25"}),"SMOKE_FAULT_APPROVED"
+                assert "25" not in approved,"SMOKE_PERMANENT_FAULT_APPROVED"
+            # Log only known enumeration values and numeric counts, not model text.
+            metrics={key:int(value) for key,value in report["model_calls"].items() if key in {"index","correct","verify","index_errors","correct_errors","verify_errors","verify_invalid"}}
+            reasons={key:int(value) for key,value in report["reasons"].items() if key in supervisor.REASONS}
+            log("KAGGLE_ROUND",{"round":wave,"accepted":len(approved)-len(old),"total_accepted":len(approved),"retry":report["retry"],"unresolved":len(rows)-len(approved),"reasons":reasons,"model_calls":metrics})
+            write_result(report["selected"])
+            if len(approved)>len(old):
+                publish_wave(wave)
+                delivered.append(wave)
+                log("KAGGLE_SMOKE_DELIVERY" if os.environ.get("RO_KAGGLE_SMOKE")=="1" else "KAGGLE_DEPLOYMENT_PATH_HANDOFF",{"round":wave,"new":len(approved)-len(old),"total":len(approved)})
+            if report["retry"]==0:
+                # Exhaust the generator so its model and temporary directory contexts close.
+                done=run("assert next(RO_ROUNDS,None) is None\nshutil.rmtree(p,ignore_errors=True)\nglobals().pop('EXPECTED_ROWS',None)\nprint('RO_WAVES_DONE')",120)
+                assert "RO_WAVES_DONE" in done,"REMOTE_CLEANUP_UNCONFIRMED"
+                log("KAGGLE_FINAL_UNRESOLVED",len(rows)-len(approved))
+                log("KAGGLE_GPU_WORK_SECONDS",round(time.monotonic()-started,3))
+                if not approved:raise RuntimeError("ALL_TRANSLATIONS_FAILED")
+                if smoke:
+                    log("KAGGLE_SMOKE_COVERAGE",{"first":len(first_approved),"final":len(approved),"delivery_rounds":delivered,"translator_repairs":len(repair_calls),"injected":len(injected),"repaired_ids":sorted(set(approved)&{"22","23","24"}),"permanent_held":"25" not in approved})
+                    assert first_approved and len(delivered)>=2 and delivered[0]==0,"SMOKE_MULTI_WAVE_NOT_EXERCISED"
+                    assert {"22","23","24"}<=set(approved),"SMOKE_REPAIR_NOT_RESOLVED"
+                    assert {"22","23"}<={i for i,_ in repair_calls},"SMOKE_TRANSLATOR_REPAIR_NOT_EXERCISED"
+                    assert len(injected)==7,"SMOKE_INJECTION_INCOMPLETE"
+                return
+        raise RuntimeError("RETRY_LIMIT_EXCEEDED")
     finally:
-        try:k.stop(shutdown_kernel=True)
-        except Exception:pass
+        # No extra remote execute/shutdown request here: the disconnected
+        # websocket client can block for many minutes. The owning session
+        # is cancelled and reconciled via the exact Kaggle ID in main().
+        log("JUPYTER_EXIT_VIA_SESSION_API",True)
 def main():
     api=ext.KaggleApi();api.authenticate();owner=api.get_config_value(api.CONFIG_NAME_USER)
-    assert owner.casefold()=="clcocd"
+    assert owner and re.fullmatch(r"[A-Za-z0-9_-]+",owner),"ACCOUNT_IDENTITY_INVALID"
+    # Production and controlled tests use only the primary account. The worker
+    # remains account-neutral for separately authorized deployments, not quota rotation.
+    assert owner.casefold()==os.environ.get("RO_KAGGLE_EXPECTED_OWNER","clcocd").casefold(),"ACCOUNT_SLOT_MISMATCH"
     run_id=os.environ["GITHUB_RUN_ID"];marker=pathlib.Path(os.environ["RO_KAGGLE_SESSION_MARKER"])
     ref=owner+"/ro-survivors-korean"
     with api.build_kaggle_client() as client:
@@ -169,26 +253,29 @@ def main():
             cleanup(api,client,marker,run_id);assert clear(api),"ACTIVE_SESSIONS_REMAIN";return
         assert not marker.exists() and clear(api),"ACCOUNT_NOT_IDLE"
         if quota(api)["remaining"]<1800:
-            log("KAGGLE_FALLBACK","insufficient GPU time");outcome("retry");return
+            log("KAGGLE_FALLBACK","insufficient GPU time; different provider only");outcome("retry");return
         rows=pending()
         req=ApiGetKernelRequest();req.user_name=owner;req.kernel_slug="ro-survivors-korean"
         d=client.kernels.kernels_api_client.get_kernel(req)
-        assert d.metadata.ref==ref and d.metadata.is_private and d.metadata.enable_gpu and not d.metadata.enable_tpu,"PRIVATE_GPU_NOTEBOOK_NOT_CONFIRMED"
+        assert d.metadata.ref==ref and d.metadata.is_private and d.metadata.enable_gpu and not d.metadata.enable_tpu and not d.metadata.enable_internet,"PRIVATE_GPU_NOTEBOOK_NOT_CONFIRMED"
         expected=manifests(api,owner)
         assert set(d.metadata.dataset_data_sources or [])=={m["ref"] for m in expected},"NOTEBOOK_CACHE_INPUTS_CHANGED"
         # Cache profiles must stay consistent with the tested assets.
         profiles=json.loads((ROOT/"colab-profiles.json").read_text())
         assert [p["profile"]["filename"] for p in profiles]==[next(a["name"] for m in expected for a in m["assets"] if a["key"]==key) for key in ("index","correct","verify")]
         assert all(p["profile"]["engine"]=="b12343" for p in profiles),"CACHE_ENGINE_CHANGED"
-        modules={name:(ROOT/name).read_text() for name in ("pipeline.py","colab-translate.py","colab-review.py")}
+        smoke=os.environ.get("RO_KAGGLE_SMOKE")=="1"
+        names=("pipeline.py","colab-translate.py","colab-review.py","supervisor.py")
+        if smoke:names+=("supervisor_smoke.py",)
+        modules={name:(ROOT/name).read_text() for name in names}
         bootstrap="import pathlib,sys,tempfile\np=pathlib.Path(tempfile.mkdtemp(prefix='ro-production-code-'))\n"
         bootstrap+="for name,source in "+repr(modules)+".items():\n    (p/name).write_text(source)\nsys.path.insert(0,str(p))\n"
-        code=bootstrap+"EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\nEXPECTED_ROWS="+repr(rows)+"\n"+(ROOT/"kaggle-model.py").read_text()+"\n"+(ROOT/"kaggle-translate-remote.py").read_text()
+        code=bootstrap+"EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\nEXPECTED_ROWS="+repr(rows)+"\nEXPECTED_SMOKE="+repr(smoke)+"\n"+(ROOT/"kaggle-model.py").read_text()+"\n"+(ROOT/"kaggle-translate-remote.py").read_text()
         compile(code,"production-kaggle","exec")
         for attempt in (1,2,3):
             assert clear(api),"ACCOUNT_NOT_IDLE"
             if quota(api)["remaining"]<1800:
-                outcome("retry");return
+                log("KAGGLE_FALLBACK","insufficient GPU time; different provider only");outcome("retry");return
             m={"ref":ref,"run_id":run_id,"attempt":attempt};save(marker,m)
             allocated=False
             try:
@@ -209,9 +296,10 @@ def main():
                     assert op.name,"OPERATION_NAME_MISSING"
                     time.sleep(10);op=get(client,op.name)
             finally:
-                # Allocation retries require confirmed cleanup. Successful translation is
-                # sealed by CI first, then its exact session is reconciled independently.
-                if not allocated:cleanup(api,client,marker,run_id)
+                # Results are already atomic on the runner (and production
+                # waves are privately sealed before handoff). Cancel the exact
+                # session on every outcome, without another websocket RPC.
+                cleanup(api,client,marker,run_id)
             if allocated:
                 outcome("allocated");return
             if attempt<3:time.sleep(15)

@@ -21,6 +21,7 @@ async function getMain(kind='main'){
 }
 const [output]=process.argv.slice(2);
 const all=process.argv.includes('--all');
+const approvedContext=process.argv.includes('--approved-context');
 if(!output)throw Error('Output path missing');
 const main=await getMain();
 if(output==='--build-only'){console.log(main.build);}
@@ -58,7 +59,7 @@ else{
   if(!audit.checkedPrimary||audit.primaryGaps.length)throw Error('Approved runtime dictionary key missing or mismatched');
  }
 
- const rows=all?[...unique.values()]:(await worklist({rows:[...unique.values()]},records.entries)).filter(r=>r.status!=='translated');
+ const rows=(all||approvedContext)?[...unique.values()]:(await worklist({rows:[...unique.values()]},records.entries)).filter(r=>r.status!=='translated');
  await writeFile(output,JSON.stringify({build:main.build,rows}),{mode:0o600});
  console.log('GAME_UPDATE_BUILD='+main.build+(all?' ALL_EXTRACTED=':' NEW_OR_CHANGED=')+rows.length);
  console.log('EXTRACTION_COVERAGE '+JSON.stringify({total:unique.size,inline:[...unique.values()].filter(r=>r.kind==='inline').length,tables:snapshots.map(s=>s.tableCount)}));
