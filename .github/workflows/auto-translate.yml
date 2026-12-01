@@ -20,7 +20,7 @@ on:
       - 'tools/llm/supervisor_smoke.py'
       - '.github/workflows/kaggle-translation-worker.yml'
   schedule:
-    - cron: '30 2 * * *'
+    - cron: '0 15 * * *' # 00:00 KST daily (UTC+9)
   pull_request:
     branches: [main]
     paths:
