@@ -8,6 +8,11 @@ op="$1"; kind="${2:-}"; local_dir="${3:-}"; run="${4:-$GITHUB_RUN_ID}"
 [[ "$GITHUB_REPOSITORY" == "si0dev/RO-Survivors-Korean" ]]
 root="rocache:RO-Survivors-Korean-translation-tmp-v1"
 remote="$root/$run"
+manual_root="$root/manual-state"
+if [[ "${RO_TRANSLATION_STATE_SMOKE:-0}" == 1 ]]; then
+  [[ "$run" == "$GITHUB_RUN_ID" ]]
+  manual_root="$remote/manual-state-smoke"
+fi
 tmp=$(mktemp -d "$RUNNER_TEMP/ro-drive-transfer.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 printf '%s\n' "$RCLONE_CONFIG_SECRET" > "$tmp/drive.conf"
@@ -40,13 +45,13 @@ valid_task() {
 }
 state_count() {
   local count=0 task status
-  rc mkdir "$root/manual-state"
-  rc lsf "$root/manual-state" --dirs-only
+  rc mkdir "$manual_root"
+  rc lsf "$manual_root" --dirs-only
   cp "$tmp/stdout" "$tmp/tasks"
   while IFS= read -r task; do
     task="${task%/}"
     valid_task "$task" || continue
-    if ! rc copyto "$root/manual-state/$task/state.json" "$tmp/state.json"; then
+    if ! rc copyto "$manual_root/$task/state.json" "$tmp/state.json"; then
       count=$((count+1)); continue
     fi
     set +e
@@ -62,7 +67,7 @@ except Exception:
 PY
     status=$?
     set -e
-    if [[ "$status" == 0 ]]; then rc purge "$root/manual-state/$task"
+    if [[ "$status" == 0 ]]; then rc purge "$manual_root/$task"
     else count=$((count+1)); fi
   done < "$tmp/tasks"
   printf '%s\n' "$count"
@@ -107,19 +112,19 @@ case "$op" in
   delete) remove_run "$run";;
   state-start)
     valid_task "$kind"
-    rc mkdir "$root/manual-state/$kind"
+    rc mkdir "$manual_root/$kind"
     python3 - "$tmp/state.json" "$kind" "$run" "${GITHUB_ACTOR:-unknown}" <<'PY'
 import datetime,json,sys
 now=datetime.datetime.now(datetime.timezone.utc)
 json.dump({"schema":1,"task":sys.argv[2],"run":sys.argv[3],"actor":sys.argv[4],"updated_at":now.isoformat().replace("+00:00","Z"),"expires_at":(now+datetime.timedelta(hours=24)).isoformat().replace("+00:00","Z")},open(sys.argv[1],"w"),separators=(",",":"))
 PY
-    rc copyto "$tmp/state.json" "$root/manual-state/$kind/state.json"
+    rc copyto "$tmp/state.json" "$manual_root/$kind/state.json"
     ;;
   state-finish)
     valid_task "$kind"
-    rc mkdir "$root/manual-state"
-    rc lsf "$root/manual-state" --dirs-only
-    if grep -Fxq "$kind/" "$tmp/stdout"; then rc purge "$root/manual-state/$kind"; fi
+    rc mkdir "$manual_root"
+    rc lsf "$manual_root" --dirs-only
+    if grep -Fxq "$kind/" "$tmp/stdout"; then rc purge "$manual_root/$kind"; fi
     ;;
   state-count) state_count;;
   find-deferred)

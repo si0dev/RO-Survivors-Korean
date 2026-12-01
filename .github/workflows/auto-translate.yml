@@ -25,6 +25,7 @@ on:
     - cron: '0 15 * * *' # 00:00 KST daily (UTC+9)
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - '.github/workflows/auto-translate.yml'
       - 'tools/llm/**'
@@ -36,6 +37,8 @@ jobs:
   contract:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
+    env:
+      VERIFY_PRIVATE_TRANSFER: ${{ (github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify private transfer:')) || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'verify-private-transfer' && github.actor == github.repository_owner && github.event.pull_request.head.repo.full_name == github.repository) }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -58,14 +61,16 @@ jobs:
           bash test/isolated-adc-worker.sh
           node --test test/llm-update.test.mjs test/translation-concurrency.test.mjs
       - name: Restore rclone for private transfer smoke test
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.run_attempt == 1 && startsWith(github.event.head_commit.message, 'Verify private transfer:')
+        if: env.VERIFY_PRIVATE_TRANSFER == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci-dependencies.sh restore rclone
       - name: Verify private transfer with synthetic data only
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.run_attempt == 1 && startsWith(github.event.head_commit.message, 'Verify private transfer:')
+        if: env.VERIFY_PRIVATE_TRANSFER == 'true'
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+          AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+          RO_TRANSLATION_STATE_SMOKE: '1'
         run: |
           set -euo pipefail
           umask 077
@@ -78,9 +83,11 @@ jobs:
             exit "$status"
           }
           trap cleanup EXIT
-          mkdir "$tmp/input" "$tmp/result" "$tmp/audit"
-          printf 'synthetic smoke plan\n' > "$tmp/input/update-plan.enc"
-          printf 'synthetic smoke result\n' > "$tmp/result/update-result.enc"
+          mkdir "$tmp/plain" "$tmp/audit"
+          printf '{"build":"synthetic","rows":[],"pending":[]}\n' > "$tmp/plain/plan.json"
+          printf '[]\n' > "$tmp/plain/verified.json"
+          node tools/llm/update-transfer.mjs pack-plan "$tmp/plain" "$tmp/input"
+          node tools/llm/update-transfer.mjs pack-result "$tmp/plain" "$tmp/result"
           printf '{"synthetic":true}\n' > "$tmp/audit/manifest.json"
           printf 'synthetic smoke audit\n' > "$tmp/audit/batch-0001.enc"
           for kind in input result audit; do
@@ -88,6 +95,18 @@ jobs:
             bash tools/llm/drive-transfer.sh get "$kind" "$tmp/read-$kind"
             diff -qr "$tmp/$kind" "$tmp/read-$kind"
           done
+          node tools/llm/update-transfer.mjs unpack-plan "$tmp/read-input" "$tmp/unsealed" "$tmp/unsealed"
+          node tools/llm/update-transfer.mjs unpack-result "$tmp/read-result" "$tmp/unsealed"
+          node -e 'const path=process.argv[1]; const plan=require(path+"/plan.json"); const result=require(path+"/verified.json"); if(plan.build!=="synthetic"||!Array.isArray(result)||result.length) process.exit(1)' "$tmp/unsealed"
+          transfer() { bash tools/llm/drive-transfer.sh "$@"; }
+          test "$(transfer state-count)" = 0
+          transfer state-start first
+          transfer state-start second
+          test "$(transfer state-count)" = 2
+          transfer state-finish first
+          test "$(transfer state-count)" = 1
+          transfer state-finish second
+          test "$(transfer state-count)" = 0
           echo PRIVATE_TRANSFER_ROUNDTRIP_PASS
   manual_state:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && startsWith(inputs.operation, 'manual-')))

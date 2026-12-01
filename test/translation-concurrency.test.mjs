@@ -96,7 +96,7 @@ test('11 changed game source hash rejects stale verified translation',async()=>{
 test('12 abnormal manual task state expires and exact task finish does not clear peers',()=>{
  assert.match(transfer,/datetime\.timedelta\(hours=24\)/);
  assert.match(transfer,/state-finish\)[\s\S]*grep -Fxq "\$kind\/"/);
- assert.match(transfer,/state_count[\s\S]*rc purge "\$root\/manual-state\/\$task"/);
+ assert.match(transfer,/state_count[\s\S]*rc purge "\$manual_root\/\$task"/);
 });
 
 test('13 waiting results do not retain GPU sessions',()=>{
