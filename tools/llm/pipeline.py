@@ -234,7 +234,8 @@ def prefetch(tmp,session):
     args=["colab","--auth=adc","--config",str(tmp/"sessions.json"),"exec","-s",session,"--timeout","2400","-f",str(path)]
     rc,raw=kernel.invoke(args,2430,on_line=on_line,on_wait=waiting)
     if rc or not ready or seen!=set(names):
-        if rc: kernel.report_failure("PREFETCH",raw,kernel.assignment_count,print)
+        if rc and kernel.report_failure("PREFETCH",raw,kernel.assignment_count,print)==75 and os.environ.get("RO_LIVE_AUDIT")!="1":
+            return 75
         raise RuntimeError("CHAIN_PREFETCH_INCOMPLETE")
     (tmp/"chain-prefetch-ready").touch()
     print("LLM_PREFETCH_READY=3 MODELS GPU_LOADS=0",flush=True)

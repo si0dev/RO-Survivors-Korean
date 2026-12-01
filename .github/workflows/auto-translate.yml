@@ -482,11 +482,12 @@ jobs:
       deferred: ${{ steps.gate.outputs.ready == 'false' || steps.publish.outputs.deferred == 'true' }}
     env:
       HAS_PENDING: ${{ needs.inventory.outputs.pending != '0' }}
+      SAFE_EXHAUSTED: ${{ needs.adc_v3.result == 'success' && needs.adc_v3.outputs.availability == 'retry' }}
       HAS_SELECTED: ${{ needs.inventory.outputs.recovered == 'true' || (needs.kaggle_primary.result == 'success' && (needs.kaggle_primary.outputs.availability == 'allocated' || needs.kaggle_primary.outputs.availability == 'partial')) || (needs.adc_primary.result == 'success' && (needs.adc_primary.outputs.availability == 'allocated' || needs.adc_primary.outputs.availability == 'partial')) || (needs.adc_v2.result == 'success' && (needs.adc_v2.outputs.availability == 'allocated' || needs.adc_v2.outputs.availability == 'partial')) || (needs.adc_v3.result == 'success' && (needs.adc_v3.outputs.availability == 'allocated' || needs.adc_v3.outputs.availability == 'partial')) }}
     steps:
       - name: Require independently verified results when models were needed
         run: |
-          if [[ "$HAS_PENDING" == true && "$HAS_SELECTED" != true ]]; then
+          if [[ "$HAS_PENDING" == true && "$HAS_SELECTED" != true && "$SAFE_EXHAUSTED" != true ]]; then
             echo "No successful translation worker; no translation candidates imported."
             exit 1
           fi
@@ -504,6 +505,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci-dependencies.sh restore rclone
+      - name: Seal empty model result after confirmed safe exhaustion
+        if: env.HAS_PENDING == 'true' && env.HAS_SELECTED != 'true' && env.SAFE_EXHAUSTED == 'true'
+        env:
+          AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: |
+          umask 077
+          mkdir -p "$LLM_DIR"
+          printf '[]\n' > "$LLM_DIR/verified.json"
+          node tools/llm/update-transfer.mjs pack-result "$LLM_DIR" "$RUNNER_TEMP/translation-result"
+          bash tools/llm/drive-transfer.sh put result "$RUNNER_TEMP/translation-result"
       - name: Check finalization-only blockers
         id: gate
         env:

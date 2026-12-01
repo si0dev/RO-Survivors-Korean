@@ -98,10 +98,24 @@ jobs:
           source tools/llm/workflow.sh
           allocate_single_adc "$RO_SESSION_SUFFIX"
       - name: Copy models into the selected Colab once
+        id: prefetch
         if: steps.allocate.outputs.availability == 'allocated'
         run: |
-          source tools/llm/workflow.sh
-          prefetch_models
+          set +e
+          (
+            set -euo pipefail
+            source tools/llm/workflow.sh
+            prefetch_models
+          )
+          status=$?
+          set -e
+          if [[ "$status" == 75 && "$RO_LIVE_AUDIT" != 1 ]]; then
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$status" != 0 ]]; then
+            exit "$status"
+          else
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Process the entire audit in one runtime
         if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'audit'
         env:
@@ -112,7 +126,7 @@ jobs:
           python tools/llm/live_audit_session.py "$tmp" "$gpu" "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/live-audit-result"
       - name: Translate, correct and verify new sources
         id: translate
-        if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update'
+        if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update' && steps.prefetch.outputs.retry == 'false'
         run: |
           set +e
           (
@@ -160,7 +174,7 @@ jobs:
         if: success() && inputs.mode == 'update' && steps.allocate.outputs.availability == 'allocated'
         env:
           REMAINING: ${{ steps.remaining.outputs.count }}
-          RETRY: ${{ steps.translate.outputs.retry }}
+          RETRY: ${{ steps.prefetch.outputs.retry == 'true' || steps.translate.outputs.retry == 'true' }}
         run: |
           if [[ "$RETRY" == true ]]; then
             echo "availability=retry" >> "$GITHUB_OUTPUT"

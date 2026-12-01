@@ -19,6 +19,8 @@ Colab. The smoke run never integrates or publishes translation data.
   a batch succeeds. Kaggle checkpoints transfer verified results every 20 rows;
   Colab retains verified results received before a recoverable interruption.
   Results not received before a failure are not assumed to be verified.
+  Safe exhaustion of the provider chain does not discard independently reusable
+  translations; an authenticated empty model result permits finalization.
 - The common final quality gate is shared by manual imports and automatic
   imports, including approved terminology, foreign text, placeholders and
   numeric checks. Explicit glossary entries are mandatory for both environments
@@ -48,7 +50,9 @@ Colab ADC secrets: COLAB_ADC_JSON, COLAB_ADC_JSON_V2 and COLAB_ADC_JSON_V3.
 Each account has its own isolated job; allocation fallback requires a safe
 classified failure and confirmed cleanup. Quota/access restrictions or
 unclassified failures do not authorize a new GPU session. Only the allocated
-session is released. The shared private Drive cache uses RCLONE_CONFIG_V2.
+session is released. A failed stop request is not a cleanup failure if the
+  authenticated assignment check confirms the runtime is already gone. Unknown
+  errors and unconfirmed cleanup still stop failover. The shared private Drive cache uses RCLONE_CONFIG_V2.
 Existing verified dependency assets remain pinned.
 
 ## Automatic finalization and deployment
