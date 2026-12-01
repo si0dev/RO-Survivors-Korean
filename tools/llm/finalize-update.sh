@@ -31,11 +31,16 @@ for attempt in 1 2 3; do
   latest=$(git rev-parse FETCH_HEAD)
   git switch --detach "$latest"
 
-  node tools/llm/extract-update.mjs "$UPDATE_DIR/current-game.json"
-  node tools/extract-wiki.mjs --output "$UPDATE_DIR/current-wiki.json"
+  node tools/llm/extract-update.mjs "$UPDATE_DIR/current-game.json" --all
+  node tools/extract-wiki.mjs --output "$UPDATE_DIR/current-wiki.json" --all
   node tools/llm/update.mjs apply-current "$UPDATE_DIR" "$LLM_DIR"
   count=$(node -p 'require(process.env.UPDATE_DIR+"/summary.json").candidates')
   if [[ "$count" == 0 ]]; then
+    git fetch --no-tags origin refs/heads/main
+    if [[ "$(git rev-parse FETCH_HEAD)" != "$latest" ]]; then
+      echo "Main changed during comparison; retrying from the new head ($attempt/3)."
+      continue
+    fi
     output deferred false
     output committed false
     output count 0

@@ -28,7 +28,7 @@ test('1 scheduled run translates and finalizes without manual work',()=>{
 test('2 scheduled extraction and models do not wait for manual translation state',()=>{
  const inventory=workflow.slice(workflow.indexOf('  inventory:'),workflow.indexOf('  kaggle_primary:'));
  assert.doesNotMatch(inventory,/needs:.*manual_state/);
- assert.doesNotMatch(inventory,/state-count.*exit/);
+ assert.doesNotMatch(inventory,/state-count|find-deferred/);
 });
 
 test('3 manual translation can start while automatic models continue',()=>{
@@ -57,6 +57,8 @@ test('6 partial duplicate removes only the translated item',async()=>{
 });
 
 test('7 full duplicate produces no candidate publication',async()=>{
+ assert.match(finalizer,/extract-update\.mjs .*current-game\.json" --all/);
+ assert.match(finalizer,/extract-wiki\.mjs .*current-wiki\.json" --all/);
  const rows=await Promise.all([{kind:'ui',key:'a',en:'Alpha'},{kind:'ui',key:'b',en:'Beta'}].map(identify));
  const {game,wiki,work}=await prepared(rows);
  const entries=Object.fromEntries(rows.map(row=>[row.id,record(row.sourceHash)]));
@@ -73,13 +75,14 @@ test('8 engine publication remains independent from translation finalization',()
 
 test('9 concurrent CI is neither globally queued nor cancelled',()=>{
  assert.doesNotMatch(workflow.slice(0,workflow.indexOf('jobs:')),/concurrency:/);
- assert.match(workflow,/group: translation-finalize\n\s+cancel-in-progress: false/);
+ assert.equal([...workflow.matchAll(/group: translation-finalize\n\s+queue: max/g)].length,2);
 });
 
 test('10 main movement retries comparison from the new head',()=>{
  assert.match(finalizer,/for attempt in 1 2 3/);
  assert.match(finalizer,/Main changed during final validation; retrying/);
  assert.match(finalizer,/continue/);
+ assert.match(ci,/Automatic candidate is stale/);
 });
 
 test('11 changed game source hash rejects stale verified translation',async()=>{

@@ -137,7 +137,16 @@ import json,sys
 r=json.load(open(sys.argv[1]))
 sys.exit(0 if r.get("status")=="completed" and r.get("path")==".github/workflows/auto-translate.yml" and r.get("head_branch")=="main" else 1)
 PY
-        then found="$candidate"; break; fi
+        then
+          prs=$(gh pr list --state all --head "automation/translation-update-$candidate" --json state --jq '.[].state')
+          if grep -Fxq MERGED <<< "$prs"; then
+            remove_run "$candidate"
+            continue
+          fi
+          if grep -Fxq OPEN <<< "$prs"; then continue; fi
+          found="$candidate"
+          break
+        fi
       fi
     done < <(sort -n "$tmp/runs")
     printf '%s\n' "$found"

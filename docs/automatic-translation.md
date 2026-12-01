@@ -42,7 +42,9 @@ requiring review are deferred and reported by record ID. An existing open
 candidate PR or manual translation task delays only final integration. Source
 extraction, model review and GPU cleanup continue independently. Complete
 verified results wait in the existing private Drive transfer area and are
-recovered without another GPU allocation after the blocker clears. Deferred
+eligible for recovery without another GPU allocation. The last manual task's
+completion and the daily workflow check the queue independently of fresh
+extraction. An open automatic candidate PR delays recovery. Deferred
 results expire after seven days; other failed transfer data expires after one
 day. No deletion or automatic publication of rejected rows is performed.
 
@@ -61,6 +63,8 @@ Use this for translation additions, edits, deletions, terminology changes,
 schema changes, validation and translation-data deployment. Do not use it for
 engine-only releases, UI/CSS, CI maintenance or documentation. Each task has
 its own private Drive record, so finishing one task cannot clear another.
+Wait for the start run to succeed before editing. State changes and automatic
+candidate creation share the finalization queue.
 Start/refresh records expire after 24 hours to recover from abandoned or
 abnormally terminated work; refresh a legitimate longer task before expiry.
 The records contain only the task ID, actor, run and timestamps—never game

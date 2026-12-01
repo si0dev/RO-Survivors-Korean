@@ -25,7 +25,7 @@ async function scanWiki(korean=false){
   });
   await page.addInitScript({content:"localStorage.setItem('ro-survivors:settings',JSON.stringify({lang:'en'}));\n"+assets['ro-ko.user.js']});
  }else await page.addInitScript(()=>{localStorage.setItem('ro-survivors:settings',JSON.stringify({lang:'en'}));});
- page.on('pageerror',e=>console.log('PAGE ERROR '+e.message.slice(0,250)));
+ page.on('pageerror',e=>console.log(privateDetails?'PAGE ERROR '+e.message.slice(0,250):'PAGE ERROR'));
  await page.goto(origin+'/',{waitUntil:'domcontentloaded',timeout:60000});
  const button=page.locator('#wiki-btn');
  const dialog=page.locator('#npc-dialog');
@@ -71,12 +71,13 @@ async function scanWiki(korean=false){
     break;
    } catch(error){
     if(await wikiVisible())break;
-    console.log('WIKI OPEN RETRY '+JSON.stringify({attempt,url:page.url(),noticeVisible:await dialog.isVisible(),error:error.message.slice(0,300)}));
+    const noticeVisible=await dialog.isVisible();
+    console.log('WIKI OPEN RETRY '+JSON.stringify(privateDetails?{attempt,url:page.url(),noticeVisible,error:error.message.slice(0,300)}:{attempt,noticeVisible}));
     if(attempt===3)throw error;
    }
   }
  } catch(error) {
-  console.log('WIKI OPEN DIAGNOSTIC '+JSON.stringify(await page.evaluate(()=>{
+  if(privateDetails)console.log('WIKI OPEN DIAGNOSTIC '+JSON.stringify(await page.evaluate(()=>{
    const el=document.querySelector('#wiki-btn');
    if(!el)return {url:location.href,title:document.title,ready:document.readyState,button:false};
    const r=el.getBoundingClientRect();
@@ -90,7 +91,7 @@ async function scanWiki(korean=false){
  await detail.waitFor({state:'visible',timeout:20000});
  const names=await nav.evaluate(el=>[...el.querySelectorAll('button[data-sec]')].map(x=>({id:x.dataset.sec,label:x.querySelector('b')?.textContent.trim()}))); 
  if(names.length<20||new Set(names.map(n=>n.id)).size!==names.length||names.some(n=>!n.id||!n.label))throw Error('Incomplete or ambiguous wiki navigation');
- console.log('NAV '+JSON.stringify(names));
+ console.log('NAV '+JSON.stringify(privateDetails?names:{categories:names.length}));
  const currentBuild=await page.evaluate(async()=>{
   const urls=[...document.scripts].map(x=>x.src).concat(performance.getEntriesByType('resource').map(x=>x.name));
   const url=urls.find(x=>x&&new URL(x).origin===location.origin&&/\/build\/main-[^/]+\.js$/.test(new URL(x).pathname));
@@ -161,7 +162,7 @@ async function scanWiki(korean=false){
    }
   }
   await scan();
-  console.log('CATEGORY '+JSON.stringify({label,tabs:seen.size}));
+  console.log('CATEGORY '+JSON.stringify(privateDetails?{label,tabs:seen.size}:{tabs:seen.size}));
   covered.push(label);
  }
  if(covered.length<20||tabCount<72||(!korean&&source.size<1700))throw Error('Incomplete wiki coverage');
@@ -209,4 +210,8 @@ try{
   console.log('WIKI_APPLY_SUMMARY '+JSON.stringify({build:currentBuild,views:views.size,checked,unchanged,failed,structure,missing:missing.length}));
   if(!checked||failed||structure)throw Error('Wiki application verification failed');
  }
+} catch(error) {
+ if(privateDetails)throw error;
+ console.error('WIKI_EXTRACTION_OR_VERIFICATION_FAILED');
+ process.exitCode=1;
 } finally {await browser.close();}

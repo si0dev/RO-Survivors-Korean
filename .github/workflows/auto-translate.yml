@@ -90,14 +90,21 @@ jobs:
           done
           echo PRIVATE_TRANSFER_ROUNDTRIP_PASS
   manual_state:
-    if: github.event_name == 'workflow_dispatch' && startsWith(inputs.operation, 'manual-')
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && startsWith(inputs.operation, 'manual-')))
     runs-on: ubuntu-24.04
     timeout-minutes: 8
+    concurrency:
+      group: translation-finalize
+      queue: max
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - name: Validate task-specific state request
+        if: github.event_name == 'workflow_dispatch'
         env:
           TASK: ${{ inputs.manual_task }}
         run: '[[ "$TASK" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]]'
@@ -108,13 +115,23 @@ jobs:
       - name: Update private manual translation state
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+          GH_TOKEN: ${{ github.token }}
           TASK: ${{ inputs.manual_task }}
           OPERATION: ${{ inputs.operation }}
         run: |
           if [[ "$OPERATION" == manual-finish ]]; then
             bash tools/llm/drive-transfer.sh state-finish "$TASK"
-          else
+          elif [[ "$OPERATION" == manual-start || "$OPERATION" == manual-refresh ]]; then
             bash tools/llm/drive-transfer.sh state-start "$TASK"
+            exit 0
+          fi
+          active=$(bash tools/llm/drive-transfer.sh state-count)
+          open=$(gh pr list --state open --base main --json headRefName --jq '[.[] | select(.headRefName | startswith("automation/translation-update"))] | length')
+          if [[ "$active" == 0 && "$open" == 0 ]]; then
+            run=$(bash tools/llm/drive-transfer.sh find-deferred)
+            if [[ -n "$run" ]]; then
+              gh workflow run auto-translate.yml --ref main -f operation=translate -f "recover_run=$run"
+            fi
           fi
   inventory:
     needs: contract
@@ -150,21 +167,12 @@ jobs:
         env:
           REQUESTED_RUN: ${{ inputs.recover_run || '' }}
           PUSH_MESSAGE: ${{ github.event_name == 'push' && github.event.head_commit.message || '' }}
-          GH_TOKEN: ${{ github.token }}
-          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: |
           set -euo pipefail
           run="$REQUESTED_RUN"
           # An explicit recovery commit can start a fresh run without dispatch access.
           if [[ -z "$run" && "$PUSH_MESSAGE" =~ ^Recover\ verified\ translation:\ ([0-9]+)$ ]]; then
             run="${BASH_REMATCH[1]}"
-          fi
-          if [[ -z "$run" ]]; then
-            active=$(bash tools/llm/drive-transfer.sh state-count)
-            open=$(gh pr list --state open --base main --json headRefName --jq '[.[] | select(.headRefName | startswith("automation/translation-update"))] | length')
-            if [[ "$active" == 0 && "$open" == 0 ]]; then
-              run=$(bash tools/llm/drive-transfer.sh find-deferred)
-            fi
           fi
           if [[ -n "$run" ]]; then
             [[ "$run" =~ ^[0-9]+$ && "$run" != "$GITHUB_RUN_ID" ]]
@@ -295,7 +303,7 @@ jobs:
     timeout-minutes: 30
     concurrency:
       group: translation-finalize
-      cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
       pull-requests: write
@@ -401,14 +409,24 @@ jobs:
           SOURCE_RUN: ${{ needs.inventory.outputs.recover_run }}
         run: |
           set -euo pipefail
-          # Drop the sealed payload only after a PR was opened or no candidates remained.
-          if [[ "$COMMITTED" == true || ( "$FINISH" == success && "$DEFERRED" != true ) ]]; then
+          # Keep a published candidate's sealed input until the PR closes,
+          # so a stale PR can be rebuilt without allocating another GPU.
+          if [[ "$COMMITTED" == true ]]; then
+            bash tools/llm/drive-transfer.sh keep-if-complete
+            if [[ "$RECOVERED" == true && -n "$SOURCE_RUN" ]]; then
+              bash tools/llm/drive-transfer.sh delete "" "" "$SOURCE_RUN"
+            fi
+          elif [[ "$FINISH" == success && "$DEFERRED" != true ]]; then
             bash tools/llm/drive-transfer.sh delete
             if [[ "$RECOVERED" == true && -n "$SOURCE_RUN" ]]; then
               bash tools/llm/drive-transfer.sh delete "" "" "$SOURCE_RUN"
             fi
           else
-            # Keep only a complete sealed result, for a bounded recovery window.
-            bash tools/llm/drive-transfer.sh keep-if-complete
+            if [[ "$RECOVERED" == true ]]; then
+              # The original remains intact. Do not create another queue item.
+              bash tools/llm/drive-transfer.sh delete
+            else
+              bash tools/llm/drive-transfer.sh keep-if-complete
+            fi
           fi
           bash tools/llm/drive-transfer.sh prune
