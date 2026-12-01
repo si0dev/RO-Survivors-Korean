@@ -53,7 +53,7 @@ jobs:
       contents: write
     concurrency:
       group: publish-translation-data
-      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -113,4 +113,9 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "Publish Korean patch updates"
+          latest=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [ "$latest" != "$GITHUB_SHA" ]; then
+            echo "Skipping publication because main changed during build."
+            exit 0
+          fi
           git push origin HEAD:refs/heads/translation-data

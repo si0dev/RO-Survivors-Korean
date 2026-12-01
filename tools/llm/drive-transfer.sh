@@ -113,10 +113,14 @@ case "$op" in
   state-start)
     valid_task "$kind"
     rc mkdir "$manual_root/$kind"
-    python3 - "$tmp/state.json" "$kind" "$run" "${GITHUB_ACTOR:-unknown}" <<'PY'
+    python3 - "$tmp/state.json" "$kind" "$run" "${GITHUB_ACTOR:-unknown}" "${RO_TRANSLATION_STATE_SMOKE:-0}" "${RO_TRANSLATION_STATE_EXPIRE_SMOKE:-0}" <<'PY'
 import datetime,json,sys
 now=datetime.datetime.now(datetime.timezone.utc)
-json.dump({"schema":1,"task":sys.argv[2],"run":sys.argv[3],"actor":sys.argv[4],"updated_at":now.isoformat().replace("+00:00","Z"),"expires_at":(now+datetime.timedelta(hours=24)).isoformat().replace("+00:00","Z")},open(sys.argv[1],"w"),separators=(",",":"))
+expires=now+datetime.timedelta(hours=24)
+if sys.argv[6]=="1":
+    assert sys.argv[5]=="1","Expiry fixture is restricted to isolated smoke state"
+    expires=now-datetime.timedelta(seconds=1)
+json.dump({"schema":1,"task":sys.argv[2],"run":sys.argv[3],"actor":sys.argv[4],"updated_at":now.isoformat().replace("+00:00","Z"),"expires_at":expires.isoformat().replace("+00:00","Z")},open(sys.argv[1],"w"),separators=(",",":"))
 PY
     rc copyto "$tmp/state.json" "$manual_root/$kind/state.json"
     ;;

@@ -83,7 +83,8 @@ are queued for reconciliation without a GPU; the replacement needs review.
 A non-forced fast-forward is the only supported write to main from this job.
 The job explicitly dispatches the existing main validation/publication workflow
 because a GITHUB_TOKEN push does not normally trigger another push workflow.
-Closing an automatic candidate also checks the private recovery queue.
+The existing daily/manual-finish recovery checks remain unchanged; stale
+reviewed candidates explicitly request sealed recovery, not fresh extraction.
 Draft status is a procedural guard, not a repository-wide restriction: owners
 with permission to change PR state or push directly can bypass it. Repository
 branch protection/rulesets are necessary to enforce restrictions on those paths.

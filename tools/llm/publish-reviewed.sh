@@ -61,5 +61,12 @@ if ! git push origin "$APPROVED_SHA:refs/heads/main"; then
   exit 1
 fi
 # GITHUB_TOKEN pushes do not trigger normal push workflows.
-gh workflow run ci.yml --ref main
-echo "Reviewed candidate committed; existing deployment CI dispatched."
+for attempt in 1 2 3; do
+  if gh workflow run ci.yml --ref main; then
+    echo "Reviewed candidate committed; existing deployment CI dispatched."
+    exit 0
+  fi
+  sleep 5
+done
+echo "Reviewed commit is on main, but dispatching its existing deployment CI failed." >&2
+exit 1

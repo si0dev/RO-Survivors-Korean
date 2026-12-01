@@ -46,14 +46,10 @@ on:
       - 'test/llm-update.test.mjs'
       - 'test/translation-concurrency.test.mjs'
       - 'test/translation-publication.sh'
-  pull_request_target:
-    branches: [main]
-    types: [closed]
 permissions:
   contents: read
 jobs:
   contract:
-    if: github.event_name != 'pull_request_target'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     env:
@@ -127,9 +123,16 @@ jobs:
           test "$(transfer state-count)" = 1
           transfer state-finish second
           test "$(transfer state-count)" = 0
+          RO_TRANSLATION_STATE_EXPIRE_SMOKE=1 transfer state-start expired
+          transfer state-start active
+          test "$(transfer state-count)" = 1
+          # Count again to confirm the expired record was purged.
+          test "$(transfer state-count)" = 1
+          transfer state-finish active
+          test "$(transfer state-count)" = 0
           echo PRIVATE_TRANSFER_ROUNDTRIP_PASS
   manual_state:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && startsWith(inputs.operation, 'manual-')) || (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'automation/translation-update-')))
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && startsWith(inputs.operation, 'manual-')))
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     concurrency:
