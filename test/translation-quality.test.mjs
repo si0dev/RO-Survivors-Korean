@@ -88,3 +88,17 @@ test('explicit glossary is enforced at final model and manual quality boundary',
  assert.equal(work.rows.length,0);
  assert.equal(work.unresolved[0].reason,'TERM_MISMATCH');
 });
+
+test('only explicit approved terms bind quality; advisory memory cannot override or extend them',async()=>{
+ const {translationIssue,requiredTerms}=await import('../tools/translation-quality.mjs');
+ const {buildMemory}=await import('../tools/llm/memory.mjs');
+ const label=await identify({kind:'ui',key:'haste-label',en:'Haste'});
+ const memory=buildMemory({[label.id]:{sourceHash:label.sourceHash,ko:'가속',placeholders:[]}});
+ assert.deepEqual(memory.terms('Haste +2'),{});
+ assert.equal(memory.hints('Haste +2').Haste,'가속');
+ assert.equal(translationIssue('Haste +2','신속 +2',{Haste:'가속'}),null);
+ assert.equal(translationIssue('Discovery +8%','발견 확률 +8%',{'Fake Discovery phrase':'발견 확률'}),'TERM_MISMATCH');
+ assert.deepEqual(requiredTerms('Ore Discovery and Discovery +8%'),{'Ore Discovery':'광석발견',Discovery:'아이템 희귀도'});
+ assert.equal(translationIssue('Sword Dance and Poison Bomb','검무와 독 폭탄'),'TERM_MISMATCH');
+ assert.equal(translationIssue('Sword Dance and Poison Bomb','소드 댄스와 포이즌 밤'),null);
+});

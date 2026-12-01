@@ -44,8 +44,12 @@ class Contract(unittest.TestCase):
         self.assertEqual(p.choose(row,{"original":"REJECT","corrected":"REJECT"})["status"],"REVIEW_REQUIRED")
         self.assertEqual(p.choose(row,{"original":"ACCEPT","corrected":"ERROR"})["status"],"MODEL_VERIFIED")
     def test_approved_term_required(self):
-        self.assertFalse(p.quality_checks("Haste","재빠름",{"Haste":"가속"})["terms"])
-        self.assertTrue(p.quality_checks("Haste","가속",{"Haste":"가속"})["terms"])
+        self.assertTrue(p.quality_checks("Haste","재빠름",{"Haste":"가속"})["terms"])
+        self.assertFalse(p.quality_checks("Discovery +8%","발견 확률 +8%",{"Fake Discovery phrase":"발견 확률"})["terms"])
+        self.assertTrue(p.quality_checks("Discovery +8%","아이템 희귀도 +8%")["terms"])
+        self.assertEqual(p.chain_terms("Ore Discovery and Discovery +8%",{}),{"Ore Discovery":"광석발견","Discovery":"아이템 희귀도"})
+        self.assertFalse(p.quality_checks("Sword Dance and Poison Bomb","검무와 독 폭탄")["terms"])
+        self.assertTrue(p.quality_checks("Sword Dance and Poison Bomb","소드 댄스와 포이즌 밤")["terms"])
     def test_colab_verifier_disconnect_preserves_completed_rows(self):
         rows=[{"id":str(i),"source":"Damage +2","context":"game","terms":{},"draft":"피해 +2","corrected":"피해량 +2","index_status":"COMPLETED","correction_status":"COMPLETED"} for i in (1,2)]
         with tempfile.TemporaryDirectory() as d:
