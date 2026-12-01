@@ -55,3 +55,17 @@ test('repository migration advances the publication version even when data is un
  const next=await preparePublication({...pack,entries:{[id]:entry('수정')}},migrated,{},'0.4.20');
  assert.equal(next.manifest.translationVersion,'0.4.21');
 });
+
+test('reject a previous manifest that identifies a different game build',async()=>{
+ const first=await preparePublication(pack);
+ await assert.rejects(()=>preparePublication(pack,{...first,manifest:{...first.manifest,gameBuild:'different'}}),/Invalid previous publication/);
+});
+test('rollback restores validated translations with a forward publication version',async()=>{
+ const first=await preparePublication(pack);
+ const changed=await preparePublication({...pack,entries:{[id]:entry('수정')}},first);
+ const restored=await preparePublication(pack,changed);
+ assert.equal(restored.changed,true);
+ assert.equal(restored.manifest.translationVersion,'0.4.2');
+ assert.equal(restored.manifest.translationHash,await sha256(restored.raw));
+ assert.deepEqual(JSON.parse(restored.raw).entries,pack.entries);
+});
