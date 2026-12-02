@@ -102,3 +102,14 @@ test('only explicit approved terms bind quality; advisory memory cannot override
  assert.equal(translationIssue('Sword Dance and Poison Bomb','검무와 독 폭탄'),'TERM_MISMATCH');
  assert.equal(translationIssue('Sword Dance and Poison Bomb','소드 댄스와 포이즌 밤'),null);
 });
+
+test('approved player name and localized release heading preserve exact identity and date',async()=>{
+ const {translationIssue}=await import('../tools/translation-quality.mjs');
+ assert.equal(translationIssue("Ms008's Challenge","Ms008의 도전"),null);
+ assert.equal(translationIssue("Ms008's Challenge","Ms009의 도전"),'UNTRANSLATED_LATIN');
+ assert.deepEqual(untranslatedLatin('Ms008과 Ms008의 도전'),[]);
+ assert.deepEqual(untranslatedLatin('NotMs008 도전'),['NotMs']);
+ assert.equal(translationIssue('1.0 — December 1, 2026','1.0 — 2026년 12월 1일'),null);
+ assert.equal(translationIssue('1.0 — December 1, 2026','1.0 — 2026년 11월 1일'),'NUMERIC_MISMATCH');
+ assert.equal(translationIssue('Damage +2','피해 +2 및 12'),'NUMERIC_MISMATCH');
+});

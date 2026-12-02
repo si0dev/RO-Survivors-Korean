@@ -16,6 +16,7 @@ export function requiredTerms(source){
 // Do not silently approve unknown English words, even inside otherwise Korean sentences.
 const tokens=new Set('ATK MATK HP SP STR AGI VIT INT DEX LUK MVP NPC PvP PVP AoE DPS EXP DEF MDEF ASPD FLEE HIT GS UI ID Lv RO VIP BGM FPS PC MP HUD URL OK MAX MIN CD AFK SFX RGB UTC WASD QWERTY ESC Esc Shift Ctrl Alt Enter Tab Space px RWC KP RMT VPN LB RB LT RT Start II III IV VI VII VIII IX XI XII'.split(' '));
 const literals=[
+ /(?<![A-Za-z0-9_])Ms008(?![A-Za-z0-9_])/g,
  /\bRO Survivors\b/g, /\bGravity Co\., Ltd\./g, /\bstudio DTDS\b/g,
  /\b(?:Safari|Tor|ko-KR)\b/g, /\b(?:Base|Job) Lv\b/g,
  /\b(?:Base|Job)\b/g, /\bnpm run extract\b/g, /\bfloor\(level \/ 5\)/g,
@@ -66,7 +67,16 @@ function compactAmountMatches(source,ko){
  const [x,y]=amount(kr,{'천':1000n,'만':10000n,'억':100000000n});
  return a*y===x*b;
 }
+// A release heading's spelled-out month is a date, not a new gameplay value.
+const months='January February March April May June July August September October November December'.split(' ');
 function numbersMatch(source,ko){
+ const date=/ — (January|February|March|April|May|June|July|August|September|October|November|December) (\d{1,2}), (\d{4})$/.exec(source);
+ if(date){
+  const expected=' — '+date[3]+'년 '+(months.indexOf(date[1])+1)+'월 '+Number(date[2])+'일';
+  if(!ko.endsWith(expected))return false;
+  source=source.slice(0,date.index);
+  ko=ko.slice(0,-expected.length);
+ }
  if(/^\d+(?:\.\d+)?[KMB]$/.test(source.trim()))return compactAmountMatches(source,ko);
  if(/\b1st level-up\b/i.test(source)&&ko.includes('첫 레벨 업')){
   source=source.replace(/\b1st level-up\b/gi,'');

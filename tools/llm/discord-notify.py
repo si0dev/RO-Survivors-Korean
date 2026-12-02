@@ -15,7 +15,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def send(title, detail):
+# Discord requires the numeric user ID rather than the account name.
+ADMIN_USER_ID = "943452713973338135"
+
+
+def send(title, detail, *, mention_admin=False):
     url = os.environ.get("DISCORD_WEBHOOK_URL", "")
     if not url:
         print("Discord notification skipped: webhook not configured.")
@@ -28,6 +32,9 @@ def send(title, detail):
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     link = f"https://github.com/{repo}/actions/runs/{run}"
     data = {"content": f"**RO Survivors 한국어 패치 | {title}**\n{detail}\n[CI 실행 보고서]({link}) · 시도 {attempt}", "allowed_mentions": {"parse": []}}
+    if mention_admin:
+        data["content"] = f"<@{ADMIN_USER_ID}>\n" + data["content"]
+        data["allowed_mentions"]["users"] = [ADMIN_USER_ID]
     req = urllib.request.Request(url + "?wait=true", data=json.dumps(data, ensure_ascii=False).encode("utf-8"),
                                  headers={"Content-Type": "application/json", "User-Agent": "RO-Survivors-Korean-CI"}, method="POST")
     try:
@@ -67,9 +74,9 @@ def main():
             send("번역 반영 후보 생성", f"반영 후보 {int(count)}개 · 검토 대기\n[번역 PR]({pr})")
     elif stage == "manual-review":
         count=int(args[0])
-        if count>0:send("자동 번역 수동 검토 필요",f"동일 원문 품질 검증 한도에 도달한 항목 {count}개. 기존 번역 및 배포는 유지됩니다.")
+        if count>0:send("자동 번역 수동 검토 필요",f"동일 원문 품질 검증 한도에 도달한 항목 {count}개. 기존 번역 및 배포는 유지됩니다.", mention_admin=True)
     elif stage == "failure":
-        send("자동 번역: 관리자 개입 필요", "자동 복구가 완료되지 않았습니다. 실패 단계: " + ", ".join(args))
+        send("자동 번역: 관리자 개입 필요", "자동 복구가 완료되지 않았습니다. 실패 단계: " + ", ".join(args), mention_admin=True)
     elif stage == "publication":
         partial=len(args)>0 and args[0]=="true"
         recovered=len(args)>1 and args[1]=="true"
@@ -78,7 +85,7 @@ def main():
         if recovered:detail+=" 이전 실패 작업의 검증 결과 복구가 완료되었습니다."
         send(title,detail)
     elif stage == "test":
-        return 0 if send("웹훅 연결 테스트", "실제 자동화가 아닌 연결 확인 메시지입니다.") else 1
+        return 0 if send("웹훅 연결 테스트", "실제 자동화가 아닌 연결 확인 메시지입니다.", mention_admin=True) else 1
     else:
         raise ValueError("invalid notification stage")
     return 0

@@ -52,7 +52,14 @@ def compact_amount(source,ko):
     kr=re.fullmatch(r"(\d+(?:\.\d+)?)\s*(천|만|억)",ko.strip())
     if not en or not kr: return False
     return Decimal(en[1])*{"K":1000,"M":1000000,"B":1000000000}[en[2]]==Decimal(kr[1])*{"천":1000,"만":10000,"억":100000000}[kr[2]]
+# Release headings use a spelled-out English month and a numeric Korean month.
+MONTHS="January February March April May June July August September October November December".split()
 def numbers_match(source,ko):
+    date=re.search(r" — (January|February|March|April|May|June|July|August|September|October|November|December) (\d{1,2}), (\d{4})$",source)
+    if date:
+        expected=f" — {date[3]}년 {MONTHS.index(date[1])+1}월 {int(date[2])}일"
+        if not ko.endswith(expected): return False
+        source,ko=source[:date.start()],ko[:-len(expected)]
     if re.fullmatch(r"\d+(?:\.\d+)?[KMB]",source.strip()):
         return compact_amount(source,ko)
     expected=Counter(re.findall(NUMERIC,source))

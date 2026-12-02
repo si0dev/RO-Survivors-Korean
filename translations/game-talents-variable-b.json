@@ -2616,5 +2616,6 @@
   "a685390534895f969498b7ba084148b9299012b110cc9f8235e4c9d612fe8040": {"positions":[5120,null],"reason":"insufficient-context","record":{"sourceHash":"39d02b42938b2b75d027ebeb25c9d1fd0b71b6e0453e217a2e85cedc7e4637b4","ko":"칸"}},
   "cf264aa59d0fb5239436600a230486b89e4c3972f7783e6b6ea2c79668c27c37": {"positions":[5123,null],"reason":"effect-or-condition","record":{"sourceHash":"6c07001bf97076a03d73ddeb4f7232757245228eebc600f7092f9acfed5e60b1","ko":"상자 {n}제니","placeholders":["{n}"]}},
   "b952462dde051d2fcb43c59336183d485c81b070ee1b56d5e57f9924cbfceca8": {"positions":[5125,null],"reason":"insufficient-context","record":{"sourceHash":"6415fae65a2b6778589691301b8a0aebed88049b5433f9e3e409984ccc3b490c","ko":"단검"}},
-  "d657b60d4e090d220dc42421fd8a5658b2e1bef39fc56a1873d973c07230aa44": {"positions":[5126,null],"reason":"insufficient-context","record":{"sourceHash":"06a1ad637e7f4fbad56e29164490368f0526f429ee39a31dd1180c3722af1e4e","ko":"EXP"}}
+  "d657b60d4e090d220dc42421fd8a5658b2e1bef39fc56a1873d973c07230aa44": {"positions":[5126,null],"reason":"insufficient-context","record":{"sourceHash":"06a1ad637e7f4fbad56e29164490368f0526f429ee39a31dd1180c3722af1e4e","ko":"EXP"}},
+  "e812d6dab90cc71ffe03bb7726574b603301c1e64dd08333071c207977b782d9": {"positions":[null,3634],"reason":"effect-or-condition","record":{"sourceHash":"d9c456f8987d364833939d919285d121499dae5ffc594ecc117975a13c094e34","ko":"모든 보스를 처치했습니다. 프론테라 우편 배달부에게 바포메트 카드[보상]이 도착해 있습니다."}}
 }

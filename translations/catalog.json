@@ -9,7 +9,7 @@
     },
     "extra": {
       "schema": 1,
-      "version": "0.3.36",
+      "version": "0.3.37",
       "gameBuild": "7e733d390"
     }
   },
@@ -75,42 +75,5 @@
     "8f76cc3cf355466a8a70ddd4a6e4e373ce948490f0df8d88ef4eb3f5690435ad": "350fade14f5be32f0e442287f0cc11718931f795a5765ea3085269b61267a53b",
     "f59118d9adf605e007bb2eaf934403e6c5f6a3d23edcdb6951e40d9bf26a8d86": "7824126be81a9327ba0ed6ec8ab33055ee16e829abcb3ae0ad831799d8516976"
   },
-  "reviewHolds": {
-    "7da44af83257d1fe6de497452f7f3d26fc725bf1e1e36373b3263a303a0d968a": {
-      "sourceHash": "9c0937eed27cc5f4f1b9310f898a45ebeccc28124c24d2201821d09209842815",
-      "attempts": [
-        "46801540396"
-      ]
-    },
-    "49ff3fb41512c6da124284754921bcd23cef34234efe8075d86b6ef56142aae8": {
-      "sourceHash": "9a6c335defb016322a98dc3795855bd4474d1542af5dfb6063710319395bf74c",
-      "attempts": [
-        "46801540396"
-      ]
-    },
-    "e812d6dab90cc71ffe03bb7726574b603301c1e64dd08333071c207977b782d9": {
-      "sourceHash": "d9c456f8987d364833939d919285d121499dae5ffc594ecc117975a13c094e34",
-      "attempts": [
-        "46801540396"
-      ]
-    },
-    "09a5e37a8c8ee738da5810f963f85b3a0cd411dc2819956778a16c6398c7708b": {
-      "sourceHash": "e3d89f4e6decd972142e51d6c499629f65286f9559b539f0cf42e70c2268c784",
-      "attempts": [
-        "46801540396"
-      ]
-    },
-    "ceadc5b508e28e872c7efec87b3df736e60ea162d5a4df09b759ad04128d0400": {
-      "sourceHash": "f168c68463e9b5247233ca8cfcdf816c9ef47d59645e484ea63791f3903e5807",
-      "attempts": [
-        "46801540396"
-      ]
-    },
-    "e3e4ffa4b802f2adf93b258677f43925c7773859f8e41c73cf5a61392a5a7fc7": {
-      "sourceHash": "4ea2ec468bb5901c998347b121844a4fc5ba9fbb4385a0064dceba6022768f33",
-      "attempts": [
-        "46801540396"
-      ]
-    }
-  }
+  "reviewHolds": {}
 }
