@@ -333,7 +333,12 @@ done
   cd "$box/work"
   git config user.name test
   git config user.email test@example.invalid
-  mkdir -p translations src
+  mkdir -p translations src tools/llm
+  printf '{}\n' > package.json
+  printf 'runtime\n' > src/browser.mjs
+  printf 'session\n' > src/session.mjs
+  printf '{"Discovery":"아이템 희귀도"}\n' > tools/llm/approved-terms.json
+  printf 'verify original\n' > tools/llm/colab-review.py
   printf 'old\n' > translations/fixture.json
   printf 'engine\n' > src/fixture.mjs
   git add . && git commit -qm base && git push -q origin main
@@ -341,6 +346,8 @@ done
   git switch -qc latest
   printf 'manual corrected\n' > translations/fixture.json
   git commit -qam translation && git push -q origin HEAD:main
+  management=$(git rev-parse HEAD)
+  node "$root/tools/llm/update-transfer.mjs" compatible "$baseline" "$management"
   git switch -q --detach "$baseline"
   node "$root/tools/llm/update-transfer.mjs" refresh-management "$baseline"
   test "$(cat translations/fixture.json)" = 'manual corrected'
@@ -348,6 +355,13 @@ done
   test "$(cat src/fixture.mjs)" = engine
   git restore translations/
   git switch -q latest
+  printf '{"Discovery":"발견 확률"}\n' > tools/llm/approved-terms.json
+  git commit -qam glossary
+  glossary=$(git rev-parse HEAD)
+  if node "$root/tools/llm/update-transfer.mjs" compatible "$management" "$glossary"; then exit 1; fi
+  printf 'verify changed\n' > tools/llm/colab-review.py
+  git commit -qam verification
+  if node "$root/tools/llm/update-transfer.mjs" compatible "$glossary" "$(git rev-parse HEAD)"; then exit 1; fi
   printf 'changed engine\n' > src/fixture.mjs
   git commit -qam engine && git push -q origin HEAD:main
   git switch -q --detach "$baseline"
