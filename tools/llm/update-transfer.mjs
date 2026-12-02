@@ -79,7 +79,15 @@ else if(mode==='unpack-plan'){
  console.log('INVENTORY_MANAGEMENT_SHA='+latest);
 }else if(mode==='compatible'){
  if(!/^[a-f0-9]{40}$/.test(src)||!/^[a-f0-9]{40}$/.test(dest))throw Error('INVALID_RECOVERY_SHA');
- execFileSync('git',['diff','--quiet',src,dest,'--','src/core.mjs','tools/llm/live-audit.mjs']);
+ // A verified result is reusable only while its meaning, routing and
+ // structural validation contracts remain compatible. Management-only edits,
+ // notification changes and unrelated CI/maintenance do not invalidate it.
+ execFileSync('git',['diff','--quiet',src,dest,'--',
+  'src/core.mjs','src/language-adapter.mjs','tools/llm/live-audit.mjs',
+  'tools/translation-quality.mjs','tools/llm/approved-terms.json',
+  'tools/llm/colab-translate.py','tools/llm/colab-review.py','tools/llm/pipeline.py',
+  'tools/llm/colab-profiles.json','tools/llm/memory.mjs','tools/llm/update.mjs',
+  'tools/llm/kaggle-translate-remote.py','tools/llm/kaggle-model.py','tools/llm/colab-model.py']);
  const key=sha=>wikiRuntimeKey(...['src/browser.mjs','src/session.mjs','package.json'].map(path=>execFileSync('git',['show',sha+':'+path],{encoding:'utf8'})));
  if(key(src)!==key(dest))throw Error('TRANSLATION_RUNTIME_CHANGED');
 }else throw Error('INVALID_TRANSFER_MODE');

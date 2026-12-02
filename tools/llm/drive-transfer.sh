@@ -162,6 +162,7 @@ PY
     ;;
   state-count) state_count;;
   find-deferred|list-retained)
+    if [[ "$op" == find-deferred ]]; then [[ "$kind" =~ ^[a-f0-9]{40}$ ]]; fi
     rc mkdir "$root"
     rc lsf "$root" --dirs-only
     cp "$tmp/stdout" "$tmp/runs"
@@ -190,6 +191,13 @@ PY
             continue
           fi
           if grep -Fxq OPEN <<< "$prs"; then continue; fi
+          sha=$(jq -er '.head_sha' "$tmp/run.json")
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          git fetch --no-tags origin "$sha" >&2
+          if ! node tools/llm/update-transfer.mjs compatible "$sha" "$kind" >&2; then
+            echo "Retained run $candidate needs new verification; leaving private data intact." >&2
+            continue
+          fi
           found="$candidate"
           break
         fi

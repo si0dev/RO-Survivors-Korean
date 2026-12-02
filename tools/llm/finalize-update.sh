@@ -22,6 +22,7 @@ manual_count() {
 [[ "$(manual_count)" == 0 ]] || defer
 # Preserve any already-open legacy reviewed candidate during migration.
 [[ "$(open_auto_prs)" == 0 ]] || defer
+execution_sha=$(git rev-parse HEAD)
 published=$(mktemp -d "$RUNNER_TEMP/ro-finalize-release.XXXXXX")
 trap 'rm -rf "$published"' EXIT
 
@@ -31,6 +32,13 @@ for attempt in 1 2 3; do
   fi
   git fetch --no-tags origin refs/heads/main
   latest=$(git rev-parse FETCH_HEAD)
+  if [[ "$latest" != "$execution_sha" ]] && ! git diff --quiet "$execution_sha" "$latest" -- src/ tools/ package.json; then
+    # Do not run an old semantic approval under newly changed criteria.
+    if ! node tools/llm/update-transfer.mjs compatible "$execution_sha" "$latest"; then
+      echo '::error::Translation verification inputs changed; retaining sealed data for review.'
+      exit 1
+    fi
+  fi
   git switch --detach "$latest"
   git fetch --no-tags origin refs/heads/translation-data
   release=$(git rev-parse FETCH_HEAD)

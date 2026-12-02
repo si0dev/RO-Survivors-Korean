@@ -32,7 +32,10 @@ Colab. The smoke run never integrates or publishes translation data.
 - A provider handoff processes only missing model IDs, retaining prior
   results in the authenticated run-scoped transfer. Fresh inventory also
   excludes compatible verified or rejected results still awaiting finalization.
-  Changed source hashes and changed management baselines invalidate reservations.
+  Changed source hashes, changed management baselines, and changed approved
+  terminology or semantic-validation inputs invalidate reservations. Old sealed
+  results that are incompatible remain private until retention cleanup; automatic
+  recovery skips them rather than repeatedly dispatching the same stale work.
 - Quality rejections count once per independent run and current source hash.
   After two such attempts the record is held for manual review. System errors,
   missing results and replays do not consume this limit. Review state contains
@@ -59,7 +62,8 @@ Existing verified dependency assets remain pinned.
 
 The finalization queue serializes integration with manual translation state.
 Finalization rechecks live source hashes, the latest main and the actual
-published pack. Conflicting or stale candidates are skipped. It checks
+published pack. It refuses to reuse semantic approvals when their verification
+inputs changed during the run. Conflicting or stale candidates are skipped. It checks
 publication integrity, catalog policy, translation-only paths, tests, build
 and actual wiki application before pushing a non-forced commit to main.
 If main or the published pack changes, reconciliation is retried within a
