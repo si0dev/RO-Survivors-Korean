@@ -62,7 +62,7 @@ if ! git push origin "$APPROVED_SHA:refs/heads/main"; then
 fi
 # GITHUB_TOKEN pushes do not trigger normal push workflows.
 for attempt in 1 2 3; do
-  if gh workflow run ci.yml --ref main; then
+  if gh workflow run ci.yml --ref main -f "translation_commit=$APPROVED_SHA"; then
     # GitHub may mark the PR merged automatically. Close it if its exact
     # reviewed head is still open so it cannot block later integrations.
     after=$(pr_info)

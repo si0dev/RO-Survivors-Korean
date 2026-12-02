@@ -83,7 +83,8 @@ test('10 main movement retries comparison from the new head',async()=>{
  assert.match(finalizer,/Main changed during final validation; retrying/);
  assert.match(finalizer,/continue/);
  assert.match(ci,/Automatic candidate is stale/);
- assert.match(finalizer,/gh pr create --draft/);
+ assert.match(finalizer,/git push origin HEAD:refs\/heads\/main/);
+ assert.doesNotMatch(finalizer,/gh pr create|--force/);
  const reviewed=await readFile(new URL('../tools/llm/publish-reviewed.sh',import.meta.url),'utf8');
  assert.match(reviewed,/git push origin "\$APPROVED_SHA:refs\/heads\/main"/);
  assert.match(reviewed,/git diff --cached --quiet "\$APPROVED_SHA" -- translations\//);
@@ -110,7 +111,7 @@ test('13 waiting results do not retain GPU sessions',()=>{
  assert.ok(upload.indexOf('remote/deferred/finalization')>=0);
  assert.ok(upload.indexOf('remote/deferred/finalization')<upload.indexOf('rc copyto "$local_dir/$file"'));
  assert.match(workflow,/Seal the result for plans that do not need models/);
- assert.ok(finalizer.indexOf('gh pr create')<finalizer.indexOf('output committed true'));
+ assert.match(finalizer,/gh workflow run ci\.yml/);
 });
 
 test('14 completion cleans temporary data and preserves manual deletion',async()=>{
@@ -122,4 +123,18 @@ test('14 completion cleans temporary data and preserves manual deletion',async()
  assert.equal(result.skipped[0].reason,'TRANSLATION_DELETED');
  assert.match(workflow,/rm -rf "\$RUNNER_TEMP\/translation-input".*"\$RUNNER_TEMP\/ro-update-llm"/);
  assert.match(transfer,/threshold=168/);
+});
+
+test('safe provider exhaustion permits independently reusable translations, but unsafe failures do not',async()=>{
+ const {spawnSync}=await import('node:child_process');
+ const gate=workflow.split('      - name: Require independently verified results when models were needed\n')[1].split('      - uses:',1)[0].split('        run: |\n')[1].split('\n').map(l=>l.slice(10)).join('\n');
+ const run=safe=>spawnSync('bash',['-e','-c',gate],{env:{...process.env,HAS_PENDING:'true',HAS_SELECTED:'false',SAFE_EXHAUSTED:safe},encoding:'utf8'});
+ assert.equal(run('true').status,0);
+ assert.notEqual(run('false').status,0);
+ const [a,b,c]=await Promise.all([{kind:'ui',key:'old',en:'Settings'},{kind:'wiki',key:'Settings',en:'Settings'},{kind:'ui',key:'new',en:'Damage +2'}].map(identify));
+ const p=await plan({build:'one',rows:[a,c]},{build:'one',rows:[b]},{[a.id]:record(a.sourceHash,'설정')},{[a.id]:{type:'fixed',reason:'stable-label'}});
+ assert.equal(p.pending.length,1);
+ const result=await assemble(p,[]);
+ assert.deepEqual(result.rows.map(r=>r.id),[b.id]);
+ assert.equal(result.unresolved[0].reason,'MODEL_INCOMPLETE');
 });

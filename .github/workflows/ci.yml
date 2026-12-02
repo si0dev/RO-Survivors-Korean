@@ -4,6 +4,16 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      translation_commit:
+        type: string
+        required: false
+      translation_partial:
+        type: boolean
+        default: false
+      translation_recovered:
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -63,8 +73,20 @@ jobs:
       - name: Publish verified translation data and engine
         id: publish
         shell: bash
+        env:
+          TRANSLATION_COMMIT: ${{ inputs.translation_commit }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          data_only=false
+          if [[ -n "${TRANSLATION_COMMIT:-}" ]]; then
+            [[ "$TRANSLATION_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+            if [[ "$TRANSLATION_COMMIT" != "$GITHUB_SHA" ]]; then
+              echo "Skipping superseded automatic translation dispatch."
+              exit 0
+            fi
+            data_only=true
+          fi
           latest=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
           if [ "$latest" != "$GITHUB_SHA" ]; then
             echo "Skipping superseded main commit."
@@ -72,28 +94,43 @@ jobs:
           fi
           previous=$(mktemp -d)
           output=$(mktemp -d)
+          trap 'rm -rf "$previous" "$output"' EXIT
           if git ls-remote --exit-code origin refs/heads/translation-data >/dev/null; then
             git fetch origin refs/heads/translation-data:refs/remotes/origin/translation-data
             git show origin/translation-data:ko.json > "$previous/ko.json"
             git show origin/translation-data:manifest.json > "$previous/manifest.json"
             node tools/publish-data.mjs "$previous"
-            if git cat-file -e origin/translation-data:ro-ko.meta.js; then
-              git show origin/translation-data:ro-ko.meta.js > "$previous/ro-ko.meta.js"
-              git cat-file -e origin/translation-data:ro-ko.user.js
-              node tools/publish-engine.mjs "$previous/ro-ko.meta.js"
-            else
-              node tools/publish-engine.mjs
+            if [[ "$data_only" == false ]]; then
+              changed=$(node tools/verify-current-records.mjs changed "$previous/ko.json")
+              [[ "$changed" =~ ^[0-9]+$ ]]
+              if [[ "$changed" != 0 ]]; then
+                bash tools/ci-dependencies.sh restore browser
+                export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ro-ci-dependencies/browser/browsers"
+                node tools/llm/extract-update.mjs "$previous/game.json" --all
+                node tools/extract-wiki.mjs --output "$previous/wiki.json" --all --verify
+                node tools/verify-current-records.mjs verify "$previous/ko.json" "$previous/game.json" "$previous/wiki.json"
+                expected=$(node -p 'require(process.argv[1]).build' "$previous/game.json")
+                test "$(node tools/llm/extract-update.mjs --build-only)" = "$expected"
+              fi
+              if git cat-file -e origin/translation-data:ro-ko.meta.js; then
+                git show origin/translation-data:ro-ko.meta.js > "$previous/ro-ko.meta.js"
+                git cat-file -e origin/translation-data:ro-ko.user.js
+                node tools/publish-engine.mjs "$previous/ro-ko.meta.js"
+              else
+                node tools/publish-engine.mjs
+              fi
             fi
             exists=true
           else
             rc=$?
             if [ "$rc" -ne 2 ]; then exit "$rc"; fi
+            [[ "$data_only" == false ]] || { echo "::error::Automatic data publication requires an existing release."; exit 1; }
             node tools/publish-data.mjs
             node tools/publish-engine.mjs
             exists=false
           fi
           cp dist/published/{ko.json,manifest.json} "$output/"
-          if [ -f dist/published/ro-ko.meta.js ]; then
+          if [[ "$data_only" == false && -f dist/published/ro-ko.meta.js ]]; then
             cp dist/published/{ro-ko.meta.js,ro-ko.user.js} "$output/"
           fi
           if [ "$exists" = true ]; then
@@ -130,6 +167,23 @@ jobs:
         continue-on-error: true
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          PARTIAL: ${{ inputs.translation_commit == github.sha && inputs.translation_partial == true }}
+          RECOVERED: ${{ inputs.translation_commit == github.sha && inputs.translation_recovered == true }}
         run: |
           git show "$GITHUB_SHA:tools/llm/discord-notify.py" > "$RUNNER_TEMP/discord-notify.py"
-          python3 "$RUNNER_TEMP/discord-notify.py" publication
+          python3 "$RUNNER_TEMP/discord-notify.py" publication "$PARTIAL" "$RECOVERED"
+
+  notify-publication-failure:
+    needs: [validate, publish-data]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.translation_commit != '' && (needs.validate.result == 'failure' || needs.publish-data.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Notify failed automatic data deployment
+        continue-on-error: true
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 tools/llm/discord-notify.py failure translation-publication

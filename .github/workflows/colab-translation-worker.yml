@@ -8,13 +8,14 @@ on:
       mode:
         required: true
         type: string
+      resume:
+        type: boolean
+        default: false
     secrets:
       ADC:
         required: false
       DRIVE:
         required: true
-      DISCORD_WEBHOOK_URL:
-        required: false
     outputs:
       availability:
         value: ${{ jobs.worker.outputs.availability }}
@@ -33,7 +34,7 @@ jobs:
       RO_SESSION_SUFFIX: ${{ inputs.slot }}
       RO_LIVE_AUDIT: ${{ inputs.mode == 'audit' && '1' || '0' }}
     outputs:
-      availability: ${{ steps.allocate.outputs.availability }}
+      availability: ${{ steps.finalize.outputs.availability || steps.allocate.outputs.availability }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -62,6 +63,23 @@ jobs:
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.DRIVE }}
         run: bash tools/llm/drive-transfer.sh get audit "$RUNNER_TEMP/translation-input"
+      - name: Restore sealed production plan
+        if: inputs.mode == 'update'
+        env:
+          AUDIT_SEAL_SECRET: ${{ secrets.DRIVE }}
+        run: node tools/llm/update-transfer.mjs unpack-plan "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
+      - name: Download previously verified results
+        if: inputs.mode == 'update' && inputs.resume
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.DRIVE }}
+        run: bash tools/llm/drive-transfer.sh get result "$RUNNER_TEMP/prior-result"
+      - name: Continue only the remaining IDs
+        if: inputs.mode == 'update' && inputs.resume
+        env:
+          AUDIT_SEAL_SECRET: ${{ secrets.DRIVE }}
+        run: |
+          remaining=$(node tools/llm/update-transfer.mjs prepare-resume "$RUNNER_TEMP/prior-result" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm")
+          [[ "$remaining" =~ ^[1-9][0-9]*$ ]]
       - name: Prepare shared Drive cache independently of ADC
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.DRIVE }}
@@ -80,10 +98,24 @@ jobs:
           source tools/llm/workflow.sh
           allocate_single_adc "$RO_SESSION_SUFFIX"
       - name: Copy models into the selected Colab once
+        id: prefetch
         if: steps.allocate.outputs.availability == 'allocated'
         run: |
-          source tools/llm/workflow.sh
-          prefetch_models
+          set +e
+          (
+            set -euo pipefail
+            source tools/llm/workflow.sh
+            prefetch_models
+          )
+          status=$?
+          set -e
+          if [[ "$status" == 75 && "$RO_LIVE_AUDIT" != 1 ]]; then
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$status" != 0 ]]; then
+            exit "$status"
+          else
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Process the entire audit in one runtime
         if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'audit'
         env:
@@ -92,42 +124,71 @@ jobs:
           source tools/llm/workflow.sh
           session_context
           python tools/llm/live_audit_session.py "$tmp" "$gpu" "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/live-audit-result"
-      - name: Restore sealed production plan
-        if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update'
-        env:
-          AUDIT_SEAL_SECRET: ${{ secrets.DRIVE }}
-        run: node tools/llm/update-transfer.mjs unpack-plan "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
       - name: Translate, correct and verify new sources
-        if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update'
+        id: translate
+        if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update' && steps.prefetch.outputs.retry == 'false'
         run: |
-          source tools/llm/workflow.sh
-          run_model 'Index-Translate-9B-Q6_K' index
-          run_model 'Hy-MT3-7B-Q8_0' correct
-          run_model 'Qwen3-14B-Q4_K_M' verify
+          set +e
+          (
+            set -euo pipefail
+            source tools/llm/workflow.sh
+            run_model 'Index-Translate-9B-Q6_K' index
+            run_model 'Hy-MT3-7B-Q8_0' correct
+            run_model 'Qwen3-14B-Q4_K_M' verify
+          )
+          status=$?
+          set -e
+          if [[ "$status" == 75 ]]; then
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$status" != 0 ]]; then
+            exit "$status"
+          else
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Merge results without replacing previous IDs
+        if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update' && inputs.resume && steps.translate.outputs.retry == 'false'
+        run: node tools/llm/update-transfer.mjs merge-resume "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
+      - name: Count unfinished production rows
+        id: remaining
+        if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update' && steps.translate.outputs.retry == 'false'
+        run: |
+          remaining=$(node tools/llm/update-transfer.mjs remaining "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm")
+          echo "count=$remaining" >> "$GITHUB_OUTPUT"
       - name: Seal verified production results
-        if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update'
+        if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update' && steps.translate.outputs.retry == 'false'
         env:
           AUDIT_SEAL_SECRET: ${{ secrets.DRIVE }}
         run: node tools/llm/update-transfer.mjs pack-result "$RUNNER_TEMP/ro-update-llm" "$RUNNER_TEMP/translation-result"
       - name: Transfer verified results privately
-        if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update'
+        if: steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update' && steps.translate.outputs.retry == 'false'
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.DRIVE }}
         run: bash tools/llm/drive-transfer.sh put result "$RUNNER_TEMP/translation-result"
-      - name: Notify verified translation results
-        if: success() && steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'update'
-        continue-on-error: true
-        env:
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-        run: python tools/llm/discord-notify.py review "$RUNNER_TEMP/ro-update-llm/notification-counts.json"
       - name: Release only this worker's Colab and erase credentials
         if: always()
         run: |
           source tools/llm/workflow.sh
           cleanup
+      - name: Select complete or partial production results after cleanup
+        id: finalize
+        if: success() && inputs.mode == 'update' && steps.allocate.outputs.availability == 'allocated'
+        env:
+          REMAINING: ${{ steps.remaining.outputs.count }}
+          RETRY: ${{ steps.prefetch.outputs.retry == 'true' || steps.translate.outputs.retry == 'true' }}
+        run: |
+          if [[ "$RETRY" == true ]]; then
+            echo "availability=retry" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$REMAINING" =~ ^[0-9]+$ ]]
+          if [[ "$REMAINING" == 0 ]]; then
+            echo "availability=allocated" >> "$GITHUB_OUTPUT"
+          else
+            echo "availability=partial" >> "$GITHUB_OUTPUT"
+          fi
       - name: Report actual audit results including incomplete batches
         if: always() && steps.allocate.outputs.availability == 'allocated' && inputs.mode == 'audit'
         run: node tools/llm/live-audit.mjs summarize "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/live-audit-result"
       - name: Remove all temporary files
         if: always()
-        run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/live-audit-result" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
+        run: rm -rf "$RUNNER_TEMP/prior-result" "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/live-audit-result" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"

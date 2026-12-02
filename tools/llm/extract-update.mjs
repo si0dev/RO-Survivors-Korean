@@ -55,11 +55,20 @@ else{
   const historical=await Promise.all(snapshot.newsHistory.map(identify));
   const audit=auditRuntimeDictionary(rows,historical,records);
   console.log('RUNTIME_APPLICATION_AUDIT '+JSON.stringify({page:i===0?'main':'talents',...audit}));
+  for(const id of audit.primaryGaps)console.log('TRANSLATION_DIAGNOSTIC '+JSON.stringify({id,reason:'APPLICATION_FAILURE',page:i===0?'main':'talents'}));
+  for(const id of audit.inlineConflicts)console.log('TRANSLATION_DIAGNOSTIC '+JSON.stringify({id,reason:'APPLICATION_CONFLICT',page:i===0?'main':'talents'}));
   if(!audit.checkedPrimary||audit.primaryGaps.length)throw Error('Approved runtime dictionary key missing or mismatched');
  }
 
  const rows=all?[...unique.values()]:(await worklist({rows:[...unique.values()]},records.entries)).filter(r=>r.status!=='translated');
- await writeFile(output,JSON.stringify({build:main.build,rows}),{mode:0o600});
+ const observed=new Map(unique);
+ // Include historical identities in coverage without expanding the translation queue.
+ for(const row of historical){
+  const r=await identify(row);
+  if(observed.has(r.id)&&observed.get(r.id).sourceHash!==r.sourceHash)throw Error('Conflicting historical source ID');
+  observed.set(r.id,r);
+ }
+ await writeFile(output,JSON.stringify({build:main.build,rows,observed:[...observed.values()].map(({id,sourceHash,kind})=>({id,sourceHash,kind}))}),{mode:0o600});
  console.log('GAME_UPDATE_BUILD='+main.build+(all?' ALL_EXTRACTED=':' NEW_OR_CHANGED=')+rows.length);
  console.log('EXTRACTION_COVERAGE '+JSON.stringify({total:unique.size,inline:[...unique.values()].filter(r=>r.kind==='inline').length,tables:snapshots.map(s=>s.tableCount)}));
 }

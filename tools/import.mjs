@@ -1,16 +1,18 @@
 import {readFile} from 'node:fs/promises';
-import {identify,placeholders,samePlaceholders} from '../src/core.mjs';
+import {identify,placeholders} from '../src/core.mjs';
 const file=process.argv[2],version=process.argv[3];if(!file||!version)throw Error('Usage: node tools/import.mjs private/worklist.json NEW_VERSION');
-import {loadParts,saveParts} from './records.mjs';
-import {untranslatedForeign} from './translation-quality.mjs';
+import {loadCatalog,saveParts} from './records.mjs';
+import {translationIssue} from './translation-quality.mjs';
 const work=JSON.parse(await readFile(file,'utf8'));
-const {base,extra}=await loadParts();
+const {base,extra}=await loadCatalog();
 if(extra.version===version)throw Error('Bump translation version');
 const approvedRows=[];
 for(const row of work.rows){
   if(row.approved!==true)continue;
   const r=await identify(row);
-  if(r.id!==row.id||r.sourceHash!==row.sourceHash||typeof r.ko!=='string'||!r.ko.trim()||!samePlaceholders(r.en??r.key,r.ko)||untranslatedForeign(r.ko).length)throw Error('Invalid approved row: '+r.id);
+  if(r.id!==row.id||r.sourceHash!==row.sourceHash)throw Error('Invalid approved row: '+r.id);
+  const issue=translationIssue(r.en??r.key,r.ko);
+  if(issue)throw Error('Invalid approved row: '+r.id+' '+issue);
   const target=Object.hasOwn(base.entries,r.id)?base:extra;
   const record={...target.entries[r.id],sourceHash:r.sourceHash,ko:r.ko,placeholders:placeholders(r.en??r.key)};
   if(r.kind==='wiki')record.scope='wiki';

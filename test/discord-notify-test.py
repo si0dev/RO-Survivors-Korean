@@ -22,18 +22,30 @@ class DiscordNotificationTest(unittest.TestCase):
                 return sender.call_args_list
 
     def test_no_change_no_notification(self):
-        self.assertFalse(self.invoke("inventory", {"rows": [], "reused": [], "pending": [], "deferred": []}))
+        self.assertFalse(self.invoke("inventory", {"build":"a","publishedBuild":"a","rows": [], "reused": [], "pending": [], "deferred": []}))
 
     def test_inventory_only_counts(self):
-        messages = self.invoke("inventory", {"rows": [{"record": {"baseline": None, "en": "PRIVATE"}}, {"record": {"baseline": {}}}], "reused": [], "pending": [1], "deferred": [1]})
+        messages = self.invoke("inventory", {"build":"b","publishedBuild":"a","rows": [{"record": {"baseline": None, "en": "PRIVATE"}}, {"record": {"baseline": {}}}], "reused": [], "pending": [1], "deferred": [1]})
         self.assertEqual(len(messages), 1)
         self.assertNotIn("PRIVATE", str(messages))
         self.assertIn("신규 1개 / 원문 변경 1개", str(messages))
 
     def test_review_counts(self):
         messages = self.invoke("review", {"original": 3, "recovered": 1, "verified": 4, "total": 5})
-        self.assertEqual(len(messages), 2)
-        self.assertIn("최종 합격 4개 / 보류 1개", str(messages))
+        self.assertFalse(messages)
+
+    def test_unchanged_build_with_pending_work_is_silent(self):
+        self.assertFalse(self.invoke("inventory", {"build":"a","publishedBuild":"a","rows":[{"record":{"baseline":None}}],"reused":[],"pending":[1],"deferred":[]}))
+
+    def test_new_build_without_translation_work_is_notified(self):
+        messages=self.invoke("inventory", {"build":"b","publishedBuild":"a","rows":[],"reused":[],"pending":[],"deferred":[]})
+        self.assertEqual(len(messages),1)
+
+    def test_partial_recovered_publication(self):
+        with patch.object(sys,"argv",["notify","publication","true","true"]),patch.object(notify,"send") as sender:
+            self.assertEqual(notify.main(),0)
+            self.assertIn("부분",sender.call_args.args[0])
+            self.assertIn("복구",sender.call_args.args[1])
 
     def test_empty_review_no_notification(self):
         self.assertFalse(self.invoke("review", {"original": 0, "recovered": 0, "verified": 0, "total": 0}))

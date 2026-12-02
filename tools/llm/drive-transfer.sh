@@ -161,7 +161,8 @@ PY
     if grep -Fxq "$kind/" "$tmp/stdout"; then rc purge "$manual_root/$kind"; fi
     ;;
   state-count) state_count;;
-  find-deferred)
+  find-deferred|list-retained)
+    if [[ "$op" == find-deferred ]]; then [[ "$kind" =~ ^[a-f0-9]{40}$ ]]; fi
     rc mkdir "$root"
     rc lsf "$root" --dirs-only
     cp "$tmp/stdout" "$tmp/runs"
@@ -171,24 +172,38 @@ PY
       [[ "$candidate" =~ ^[0-9]+$ && "$candidate" != "$GITHUB_RUN_ID" ]] || continue
       rc lsf "$root/$candidate" --recursive --files-only
       if grep -Fxq 'deferred/finalization' "$tmp/stdout" && grep -Fxq 'input/update-plan.enc' "$tmp/stdout" && grep -Fxq 'result/update-result.enc' "$tmp/stdout"; then
-        if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate" > "$tmp/run.json" 2>/dev/null && python3 - "$tmp/run.json" <<'PY'
+        if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate" > "$tmp/run.json" 2>/dev/null && python3 - "$tmp/run.json" "$op" "$GITHUB_REPOSITORY" <<'PY'
 import json,sys
 r=json.load(open(sys.argv[1]))
-sys.exit(0 if r.get("status")=="completed" and r.get("path")==".github/workflows/auto-translate.yml" and r.get("head_branch")=="main" else 1)
+statuses=("completed","in_progress") if sys.argv[2]=="list-retained" else ("completed",)
+sys.exit(0 if r.get("status") in statuses and r.get("path")==".github/workflows/auto-translate.yml" and r.get("head_branch")=="main" and (r.get("head_repository") or {}).get("full_name")==sys.argv[3] else 1)
 PY
         then
+          if [[ "$op" == list-retained ]]; then
+            sha=$(jq -er '.head_sha' "$tmp/run.json")
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            printf '%s\t%s\n' "$candidate" "$sha"
+            continue
+          fi
           prs=$(gh pr list --state all --head "automation/translation-update-$candidate" --json state --jq '.[].state')
           if grep -Fxq MERGED <<< "$prs"; then
             remove_run "$candidate"
             continue
           fi
           if grep -Fxq OPEN <<< "$prs"; then continue; fi
+          sha=$(jq -er '.head_sha' "$tmp/run.json")
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          git fetch --no-tags origin "$sha" >&2
+          if ! node tools/llm/update-transfer.mjs compatible "$sha" "$kind" >&2; then
+            echo "Retained run $candidate needs new verification; leaving private data intact." >&2
+            continue
+          fi
           found="$candidate"
           break
         fi
       fi
     done < <(sort -n "$tmp/runs")
-    printf '%s\n' "$found"
+    if [[ "$op" == find-deferred ]]; then printf '%s\n' "$found"; fi
     ;;
   keep-if-complete)
     rc mkdir "$root"
@@ -216,9 +231,41 @@ for item in json.load(open(sys.argv[1])):
 PY
     while IFS= read -r old; do
       [[ "$old" != "$GITHUB_RUN_ID" ]] || continue
-      # The cleanup caller supplies a read-only GitHub token. If a run was
-      # removed or cannot be verified, leave it for explicit cleanup.
-      if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$old" > "$tmp/run.json" 2>/dev/null; then continue; fi
+      # Explicit, repeated 404 under a working repository credential only.
+      endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$old"
+      if ! gh api "$endpoint" > "$tmp/run.json" 2>"$tmp/gh-error"; then
+        grep -Eq '\(HTTP 404\)$' "$tmp/gh-error" || continue
+        gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$tmp/current-run.json" 2>/dev/null || continue
+        if ! python3 - "$tmp/current-run.json" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" <<'PY'
+import json,sys
+r=json.load(open(sys.argv[1]))
+sys.exit(0 if str(r.get("id"))==sys.argv[3] and r.get("repository",{}).get("full_name")==sys.argv[2] else 1)
+PY
+        then continue; fi
+        # Use file timestamps, never mutable folder timestamps. An orphan gets
+        # the longest retention window; leave unknown files untouched.
+        if ! rc lsjson "$root/$old" --recursive --files-only; then continue; fi
+        if ! python3 - "$tmp/stdout" <<'PY'
+import datetime,json,re,sys
+try:
+    cutoff=datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=7)
+    files=json.load(open(sys.argv[1]))
+    allowed=r"(?:input/update-plan\.enc|result/update-result\.enc|deferred/finalization|audit/manifest\.json|audit/batch-[0-9]{4}\.enc)"
+    assert isinstance(files,list)
+    for item in files:
+        assert not item.get("IsDir") and re.fullmatch(allowed,item["Path"])
+        modified=datetime.datetime.fromisoformat(item["ModTime"].replace("Z","+00:00"))
+        assert modified<=cutoff
+except Exception:
+    sys.exit(1)
+PY
+        then continue; fi
+        if gh api "$endpoint" > "$tmp/run.json" 2>"$tmp/gh-error"; then continue; fi
+        grep -Eq '\(HTTP 404\)$' "$tmp/gh-error" || continue
+        remove_run "$old"
+        echo "Expired orphaned private transfer removed"
+        continue
+      fi
       rc lsf "$root/$old" --recursive --files-only
       threshold=24
       if grep -Fxq 'deferred/finalization' "$tmp/stdout"; then threshold=168; fi
@@ -233,6 +280,6 @@ PY
     ;;
   *) exit 2;;
 esac
-if [[ "$op" != state-count && "$op" != find-deferred ]]; then
+if [[ "$op" != state-count && "$op" != find-deferred && "$op" != list-retained ]]; then
   echo "Private transfer $op complete"
 fi

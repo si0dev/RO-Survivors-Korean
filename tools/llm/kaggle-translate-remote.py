@@ -129,7 +129,9 @@ def run_translation_benchmark():
                     vs=[reviewer.submit(verify_after,f) for f in cs]
                     for i,f in enumerate(vs,1):
                         result["rows"].append(f.result())
-                        if i%20==0 or i==len(rows):emit(translation_progress=i,total=len(rows))
+                        if i%EXPECTED_CHECKPOINT_INTERVAL==0 or i==len(rows):emit(translation_progress=i,total=len(rows))
+                        if i%EXPECTED_CHECKPOINT_INTERVAL==0 and i<len(rows):
+                            yield {**result,"rows":list(result["rows"]),"verified":sum(r["selection"]["status"]=="MODEL_VERIFIED" for r in result["rows"]),"complete":False}
                 result["inference_wall_seconds"]=round(time.monotonic()-inference_start,3)
                 result["after_inference_snapshot"]=gpu_stats()
             result["final_gpu_snapshot"]=gpu_stats()
@@ -150,10 +152,5 @@ def run_translation_benchmark():
     result["status_counts"]={stage:{status:sum(r[key]==status for r in result["rows"]) for status in ("COMPLETED","ERROR","SKIPPED")} for stage,key in (("index","index_status"),("correct","correction_status"))}
     result["status_counts"]["verify"]={status:sum(status in r["verdict"].values() for r in result["rows"]) for status in ("ACCEPT","REJECT","SKIPPED","ERROR","UNSURE")}
     result["status_counts"]["verify"]["other"]=sum(any(v not in ("ACCEPT","REJECT","SKIPPED") for v in r["verdict"].values()) for r in result["rows"])
-    pathlib.Path("/tmp/ro-kaggle-production-report.json").write_text(json.dumps(result,ensure_ascii=False))
     emit(test_complete=True,rows=len(result["rows"]),verified=result["verified"],seconds=result["elapsed_seconds"])
-try:run_translation_benchmark()
-except Exception as e:
-    code=str(e) if re.fullmatch(r"[A-Z0-9_]+",str(e)) else type(e).__name__
-    emit(test_failed=code)
-    raise RuntimeError(code) from None
+    yield {**result,"complete":True}

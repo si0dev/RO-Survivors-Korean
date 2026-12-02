@@ -51,25 +51,32 @@ def main():
         plan = read(args[0])
         new = sum(row["record"]["baseline"] is None for row in plan["rows"])
         changed = len(plan["rows"]) - new
-        if new + changed:
-            send("신규 번역 대상 발견", f"신규 {new}개 / 원문 변경 {changed}개\n기존 번역 재사용 {len(plan['reused'])}개 / 모델 검수 대상 {len(plan['pending'])}개 / 보류 {len(plan['deferred'])}개")
+        if plan.get("publishedBuild") and plan.get("build") != plan["publishedBuild"]:
+            delivered=send("게임 업데이트 감지", f"신규 {new}개 / 원문 변경 {changed}개\n기존 번역 재사용 {len(plan['reused'])}개 / 모델 검수 대상 {len(plan['pending'])}개 / 보류 {len(plan['deferred'])}개")
+            if delivered and os.environ.get("GITHUB_OUTPUT"):
+                with open(os.environ["GITHUB_OUTPUT"],"a") as output: output.write("delivered=true\n")
     elif stage == "review":
         counts = read(args[0])
         original, recovered, verified, total = (counts[k] for k in ("original", "recovered", "verified", "total"))
         if not all(type(n) is int and n >= 0 for n in (original, recovered, verified, total)) or original + recovered != verified or verified > total:
             raise ValueError("invalid review counts")
-        if original:
-            send("최초 번역 검수 합격", f"원본 번역 합격 {original}개 / 모델 대상 {total}개")
-        if total:
-            send("교정·최종 검수 완료", f"교정으로 추가 합격 {recovered}개 / 최종 합격 {verified}개 / 보류 {total - verified}개")
+        print(f"MODEL_REVIEW_COUNTS={original},{recovered},{verified},{total}")
     elif stage == "candidate":
         count, pr = args
         if int(count) > 0 and re.fullmatch(r"https://github\.com/si0dev/RO-Survivors-Korean/pull/[0-9]+", pr):
             send("번역 반영 후보 생성", f"반영 후보 {int(count)}개 · 검토 대기\n[번역 PR]({pr})")
+    elif stage == "manual-review":
+        count=int(args[0])
+        if count>0:send("자동 번역 수동 검토 필요",f"동일 원문 품질 검증 한도에 도달한 항목 {count}개. 기존 번역 및 배포는 유지됩니다.")
     elif stage == "failure":
-        send("자동 번역 실패", "실패한 단계: " + ", ".join(args))
+        send("자동 번역: 관리자 개입 필요", "자동 복구가 완료되지 않았습니다. 실패 단계: " + ", ".join(args))
     elif stage == "publication":
-        send("한국어 번역 정식 배포 완료", "검증된 번역 데이터가 배포 브랜치에 반영되었습니다.")
+        partial=len(args)>0 and args[0]=="true"
+        recovered=len(args)>1 and args[1]=="true"
+        title="한국어 번역 부분 배포 완료" if partial else "한국어 번역 정식 배포 완료"
+        detail="검증된 번역 데이터가 배포 브랜치에 반영되었습니다."
+        if recovered:detail+=" 이전 실패 작업의 검증 결과 복구가 완료되었습니다."
+        send(title,detail)
     elif stage == "test":
         return 0 if send("웹훅 연결 테스트", "실제 자동화가 아닌 연결 확인 메시지입니다.") else 1
     else:

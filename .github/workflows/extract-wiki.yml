@@ -186,7 +186,7 @@ jobs:
         with:
           path: .wiki-verification
           # UI-only edits and engine version bumps do not invalidate wiki results.
-          key: wiki-verified-v2-${{ steps.build.outputs.id }}-${{ steps.inputs.outputs.hash }}-${{ hashFiles('src/core.mjs', 'src/language-adapter.mjs', 'tools/extract-wiki.mjs', 'tools/wiki-scan-retry.mjs', 'tools/records.mjs', 'tools/build.mjs', 'tools/wiki-verification-key.mjs', 'translations/**', '.github/workflows/extract-wiki.yml') }}
+          key: wiki-verified-v3-${{ steps.build.outputs.id }}-${{ steps.inputs.outputs.hash }}-${{ hashFiles('src/core.mjs', 'src/language-adapter.mjs', 'tools/extract-wiki.mjs', 'tools/wiki-scan-retry.mjs', 'tools/records.mjs', 'tools/build.mjs', 'tools/wiki-verification-key.mjs', '.github/workflows/extract-wiki.yml') }}
       - if: github.event_name == 'workflow_dispatch' || steps.verified.outputs.cache-hit != 'true'
         run: npm run build
       - name: Restore browser dependencies from release

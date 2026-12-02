@@ -105,7 +105,8 @@ def outcome(value):
     with open(os.environ["GITHUB_OUTPUT"],"a") as f:f.write("availability="+value+"\n")
 def pending():
     rows=json.loads((pathlib.Path(os.environ["RO_KAGGLE_LLM_DIR"])/"pending.json").read_text())
-    assert isinstance(rows,list) and 0<len(rows)<=200,"INVALID_PRODUCTION_BATCH"
+    # The authenticated plan already enforces the configured per-run limit.
+    assert isinstance(rows,list) and 0<len(rows)<=999999,"INVALID_PRODUCTION_BATCH"
     assert len({r["id"] for r in rows})==len(rows)
     for r in rows:
         assert set(r)=={"id","source","context","terms"} and re.fullmatch(r"[0-9]{1,6}",r["id"])
@@ -115,8 +116,10 @@ def pending():
 def verify_production(report,expected,rows,run_id):
     import pipeline
     assert report["kind"]=="production_translation" and report["run_id"]==run_id
-    assert report["input_count"]==len(report["rows"])==len(rows)
-    assert [r["id"] for r in report["rows"]]==[r["id"] for r in rows]
+    n=len(report["rows"])
+    assert report["input_count"]==len(rows) and 0<n<=len(rows)
+    assert type(report["complete"]) is bool and report["complete"]==(n==len(rows))
+    assert [r["id"] for r in report["rows"]]==[r["id"] for r in rows[:n]]
     assets={a["key"]:a for m in expected for a in m["assets"] if a["kind"]=="model"}
     assert len(report["copies"])==3 and set(c["key"] for c in report["copies"])==set(assets)
     for c in report["copies"]:assert c["bytes"]==assets[c["key"]]["size"] and c["sha256"]==assets[c["key"]]["sha256"]
@@ -136,29 +139,74 @@ def verify_production(report,expected,rows,run_id):
     assert report["verified"]==sum(r["status"]=="MODEL_VERIFIED" for r in selected)
     # The same production policy as Colab: unresolved rows are not imported.
     output=pathlib.Path(os.environ["RO_KAGGLE_LLM_DIR"])/"verified.json"
-    # Only a completely validated batch may become visible to the CI artifact step.
+    # Only independently validated results may become visible to the CI artifact step.
+    if not report["complete"] and not report["verified"]:return
     tmp=output.with_suffix(".tmp")
-    tmp.write_text(json.dumps(selected,ensure_ascii=False),encoding="utf-8");tmp.chmod(0o600);tmp.replace(output)
+    tmp.write_text(json.dumps([r for r in selected if r['status']!='MODEL_INCOMPLETE'],ensure_ascii=False),encoding="utf-8");tmp.chmod(0o600);tmp.replace(output)
     original=sum(pipeline.choose(raw,{**raw["verdict"],"corrected":"REJECT"})["status"]=="MODEL_VERIFIED" for raw in report["rows"])
     counts={"original":original,"recovered":report["verified"]-original,"verified":report["verified"],"total":len(rows)}
     (output.parent/"notification-counts.json").write_text(json.dumps(counts),encoding="utf-8")
-    log("KAGGLE_PRODUCTION_RESULT",{k:report[k] for k in ("input_count","verified","elapsed_seconds","stage_metrics","status_counts","stage_overlap_seconds")})
+    log("KAGGLE_PRODUCTION_RESULT",{k:report[k] for k in ("input_count","verified","complete","elapsed_seconds","stage_metrics","status_counts","stage_overlap_seconds") if k in report})
+class RecoverableInterruption(RuntimeError):pass
+
+def smoke_interrupt():
+    enabled=os.environ.get('RO_KAGGLE_SMOKE_INTERRUPT')=='1'
+    if enabled:
+        assert os.environ.get('GITHUB_EVENT_NAME')=='pull_request' and os.environ.get('GITHUB_REF','').startswith('refs/pull/'), 'SMOKE_RESTRICTED_TO_PR'
+    return enabled
+
 def execute(response,code,expected,rows,run_id):
     from jupyter_kernel_client import KernelClient
+    from websocket import WebSocketConnectionClosedException,WebSocketTimeoutException
+    output_path=pathlib.Path(os.environ["RO_KAGGLE_LLM_DIR"])/"verified.json"
+    def invalidate():
+        output_path.unlink(missing_ok=True)
+        (output_path.parent/"notification-counts.json").unlink(missing_ok=True)
+    invalidate()
     base,token=endpoint(response)
     k=KernelClient(server_url=base,token=token)
     try:
         k.start(name="python3");log("JUPYTER_CONNECTED",True)
-        result=k.execute(code+"\nprint('RO_REPORT='+pathlib.Path('/tmp/ro-kaggle-production-report.json').read_text())",timeout=3600,stop_on_error=True)
-        output="".join("".join(o.get("text",[])) for o in result.get("outputs",[]) if o.get("output_type")=="stream" and o.get("name")=="stdout")
-        for line in output.splitlines():
-            if line.startswith("RO_REPORT="):
-                verify_production(json.loads(line[len("RO_REPORT="):]),expected,rows,run_id);return
-            if line.startswith("{"):
-                try:d=json.loads(line)
-                except ValueError:continue
-                if "test_failed" in d:log("REMOTE_FAILED",d["test_failed"])
-        raise RuntimeError("REMOTE_REPORT_UNAVAILABLE")
+        deadline=time.monotonic()+3600
+        previous=[]
+        checkpoint="print('RO_CHECKPOINT='+json.dumps(next(RO_CHECKPOINTS),ensure_ascii=False),flush=True)"
+        command=code+"\nRO_CHECKPOINTS=run_translation_benchmark()\n"+checkpoint
+        for _ in range(len(rows)):
+            try:
+                remaining=int(deadline-time.monotonic())
+                if remaining<=0:raise TimeoutError("KAGGLE_DEADLINE")
+                if smoke_interrupt() and previous:
+                    log("SYNTHETIC_CHECKPOINT_INTERRUPTION",True)
+                    raise ConnectionError("synthetic checkpoint interruption")
+                result=k.execute(command,timeout=remaining,stop_on_error=True)
+            except (ConnectionError,TimeoutError,WebSocketConnectionClosedException,WebSocketTimeoutException):
+                if output_path.exists():
+                    log("KAGGLE_PARTIAL_VERIFICATION",len(previous));return
+                # No verified checkpoint, but a specific transport failure is retryable.
+                raise RecoverableInterruption("KAGGLE_TRANSPORT_INTERRUPTED") from None
+            output="".join("".join(o.get("text",[])) for o in result.get("outputs",[]) if o.get("output_type")=="stream" and o.get("name")=="stdout")
+            reports=[line[len("RO_CHECKPOINT="):] for line in output.splitlines() if line.startswith("RO_CHECKPOINT=")]
+            if result.get("status")!="ok" or not reports or any(o.get("output_type")=="error" for o in result.get("outputs",[])):
+                invalidate()
+                raise RuntimeError("REMOTE_REPORT_UNAVAILABLE")
+            try:
+                assert len(reports)==1,"AMBIGUOUS_CHECKPOINT"
+                report=json.loads(reports[0])
+                current=report["rows"]
+                assert len(current)>len(previous) and current[:len(previous)]==previous,"CHECKPOINT_CONFLICT"
+                verify_production(report,expected,rows,run_id)
+            except (AssertionError,ValueError,KeyError,TypeError,IndexError):
+                invalidate()
+                raise
+            previous=current
+            if report["complete"]:return
+            command=checkpoint
+        raise RuntimeError("CHECKPOINT_LIMIT")
+    except Exception:
+        # A recognized transport interruption returns above after validating
+        # a checkpoint. Other exceptions must not leave an importable result.
+        invalidate()
+        raise
     finally:
         try:k.stop(shutdown_kernel=True)
         except Exception:pass
@@ -174,6 +222,9 @@ def main():
         if quota(api)["remaining"]<1800:
             log("KAGGLE_FALLBACK","insufficient GPU time");outcome("retry");return
         rows=pending()
+        smoke=smoke_interrupt()
+        if smoke:
+            assert len(rows)==2 and [r["source"] for r in rows]==["Deals 120% ATK damage.","Restores 10 HP."],"SMOKE_INPUT_MISMATCH"
         req=ApiGetKernelRequest();req.user_name=owner;req.kernel_slug="ro-survivors-korean"
         d=client.kernels.kernels_api_client.get_kernel(req)
         assert d.metadata.ref==ref and d.metadata.is_private and d.metadata.enable_gpu and not d.metadata.enable_tpu,"PRIVATE_GPU_NOTEBOOK_NOT_CONFIRMED"
@@ -183,10 +234,10 @@ def main():
         profiles=json.loads((ROOT/"colab-profiles.json").read_text())
         assert [p["profile"]["filename"] for p in profiles]==[next(a["name"] for m in expected for a in m["assets"] if a["key"]==key) for key in ("index","correct","verify")]
         assert all(p["profile"]["engine"]=="b12343" for p in profiles),"CACHE_ENGINE_CHANGED"
-        modules={name:(ROOT/name).read_text() for name in ("pipeline.py","colab-translate.py","colab-review.py")}
+        modules={name:(ROOT/name).read_text() for name in ("pipeline.py","colab-translate.py","colab-review.py","approved-terms.json")}
         bootstrap="import pathlib,sys,tempfile\np=pathlib.Path(tempfile.mkdtemp(prefix='ro-production-code-'))\n"
         bootstrap+="for name,source in "+repr(modules)+".items():\n    (p/name).write_text(source)\nsys.path.insert(0,str(p))\n"
-        code=bootstrap+"EXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\nEXPECTED_ROWS="+repr(rows)+"\n"+(ROOT/"kaggle-model.py").read_text()+"\n"+(ROOT/"kaggle-translate-remote.py").read_text()
+        code=bootstrap+"EXPECTED_CHECKPOINT_INTERVAL="+str(1 if smoke else 20)+"\nEXPECTED_RUN="+repr(run_id)+"\nEXPECTED_CACHE="+repr(expected)+"\nEXPECTED_ROWS="+repr(rows)+"\n"+(ROOT/"kaggle-model.py").read_text()+"\n"+(ROOT/"kaggle-translate-remote.py").read_text()
         compile(code,"production-kaggle","exec")
         for attempt in (1,2,3):
             assert clear(api),"ACCOUNT_NOT_IDLE"
@@ -222,6 +273,9 @@ def main():
         log("KAGGLE_FALLBACK","allocation timeout after three confirmed cleanups");outcome("retry")
 if __name__=="__main__":
     try:main()
+    except RecoverableInterruption:
+        # main() already reconciles its exact session in the finally block.
+        outcome("retry")
     except Exception as e:
         log("KAGGLE_WORKER_FAILED",str(e) if re.fullmatch(r"[A-Z0-9_]+",str(e)) else type(e).__name__)
         raise SystemExit(1) from None

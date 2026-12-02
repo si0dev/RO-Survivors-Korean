@@ -8,22 +8,21 @@ def load(name,path=None):
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 def write(path,data):
-    path.write_text(json.dumps(data,ensure_ascii=False),encoding="utf-8")
+    temp=path.with_suffix(path.suffix+".tmp")
+    temp.write_text(json.dumps(data,ensure_ascii=False),encoding="utf-8")
+    temp.chmod(0o600);temp.replace(path)
+class RecoverableInterruption(RuntimeError):
+    """The provider transport was interrupted; cleanup must precede failover."""
 contract=load("colab-translate")
 check_output=contract.check_output
 required_terms=contract.required_terms
+merge_terms=contract.merge_terms
 
 def is_duration_modifier(source):
     return bool(re.fullmatch(r"[+-]\d+(?:\.\d+)?\s*(?:s|sec|seconds?)\s+of\s+[^.!?]+[.]?",source.strip(),re.I))
 
 def chain_terms(source,hints=None):
-    terms=required_terms(source)
-    hints=hints or {}
-    # A verified longer phrase supersedes a generic nested term.
-    for key in list(terms):
-        if any(key.casefold() in phrase.casefold() for phrase in hints):
-            del terms[key]
-    return {**terms,**hints}
+    return merge_terms(source,hints)
 
 def correction_issues(source,text,hints=None):
     checks=check_output(source,text,chain_terms(source,hints))
@@ -155,10 +154,12 @@ def choose(row,verdicts):
                   and all(quality_checks(row["source"],row["corrected"],row["terms"]).values()))
     if corrected_ok: return {"id":row["id"],"ko":row["corrected"],"status":"MODEL_VERIFIED"}
     if original_ok: return {"id":row["id"],"ko":row["draft"],"status":"MODEL_VERIFIED"}
+    if row["index_status"]=="ERROR" or row["correction_status"]=="ERROR" or any(v in ("ERROR","INVALID") for v in verdicts.values()):
+        return {"id":row["id"],"ko":"","status":"MODEL_INCOMPLETE"}
     return {"id":row["id"],"ko":"","status":"REVIEW_REQUIRED"}
 
 def payload(rows,marker,stage,review,audit_refs=None):
-    code=(ROOT/"colab-translate.py").read_text()
+    code=(ROOT/"colab-translate.py").read_text().replace('glossary=json.loads(Path(__file__).with_name("approved-terms.json").read_text(encoding="utf-8"))', "glossary="+repr(contract.glossary))
     if stage=="index":
         worker=index_task
         public=[{k:r[k] for k in ("id","source","context","terms")} for r in rows]
@@ -233,7 +234,8 @@ def prefetch(tmp,session):
     args=["colab","--auth=adc","--config",str(tmp/"sessions.json"),"exec","-s",session,"--timeout","2400","-f",str(path)]
     rc,raw=kernel.invoke(args,2430,on_line=on_line,on_wait=waiting)
     if rc or not ready or seen!=set(names):
-        if rc: kernel.report_failure("PREFETCH",raw,kernel.assignment_count,print)
+        if rc and kernel.report_failure("PREFETCH",raw,kernel.assignment_count,print)==75 and os.environ.get("RO_LIVE_AUDIT")!="1":
+            return 75
         raise RuntimeError("CHAIN_PREFETCH_INCOMPLETE")
     (tmp/"chain-prefetch-ready").touch()
     print("LLM_PREFETCH_READY=3 MODELS GPU_LOADS=0",flush=True)
@@ -249,11 +251,13 @@ def run(tmp,session,stage):
     if len(set(ids))!=len(ids) or any(not re.fullmatch(r"[0-9]{1,6}",i) for i in ids):
         raise RuntimeError("LLM_INPUT_IDS")
     active=rows if stage=="index" else [r for r in rows if r.get("draft")]
-    audit=stage=="verify" and os.environ.get("RO_LIVE_AUDIT")=="1"
+    audit_mode=os.environ.get("RO_LIVE_AUDIT")=="1"
+    audit=stage=="verify" and audit_mode
     audit_refs=read(tmp/"audit-references.json") if audit else None
     if audit and (set(audit_refs)!=set(ids) or any(v is not None and not isinstance(v,str) for v in audit_refs.values())):
         raise RuntimeError("AUDIT_REFERENCE_SCHEMA")
     results={}
+    partial=False
     if active:
         if not (tmp/"chain-prefetch-ready").is_file(): raise RuntimeError("LLM_PREFETCH_REQUIRED")
         marker="RO_LLM_"+uuid.uuid4().hex+"="
@@ -308,17 +312,31 @@ def run(tmp,session,stage):
         args=["colab","--auth=adc","--config",str(tmp/"sessions.json"),"exec","-s",session,"--timeout",str(limit),"-f",str(path)]
         rc,raw=kernel.invoke(args,limit+30,on_line=on_line,on_wait=waiting)
         if rc or not cleaned or set(results)!=expected:
-            if rc: kernel.report_failure("LLM_"+stage.upper(),raw,kernel.assignment_count,print)
-            raise RuntimeError("LLM_REMOTE_INCOMPLETE")
+            recoverable=rc and kernel.report_failure("LLM_"+stage.upper(),raw,kernel.assignment_count,print)==75
+            # Only a production verification interrupted by a recoverable
+            # transport failure can yield independent verified results.
+            # Malformed/duplicate records already fail at the transport seam.
+            if not recoverable or audit_mode:
+                raise RuntimeError("LLM_REMOTE_INCOMPLETE")
+            if stage!="verify" or not any(
+                choose(row,results[row["id"]])["status"]!="MODEL_INCOMPLETE"
+                for row in rows if row["id"] in results
+            ):
+                raise RecoverableInterruption("LLM_TRANSPORT_INTERRUPTED")
+            partial=True
+            print(f"LLM_PARTIAL_VERIFICATION={len(results)}/{len(active)}",flush=True)
     output=[]
     for row in rows:
         result=results.get(row["id"])
+        if partial and result is None:
+            continue
         if stage=="index":
             output.append({**row,"draft":result["value"],"index_status":result["status"]})
         elif stage=="correct":
             output.append({**row,"corrected":result["value"] if result else "","correction_status":result["status"] if result else "ERROR"})
         else:
-            output.append(choose(row,result) if result else {"id":row["id"],"ko":"","status":"REVIEW_REQUIRED"})
+            output.append(choose(row,result) if result else {"id":row["id"],"ko":"","status":"MODEL_INCOMPLETE" if row["index_status"]=="ERROR" else "REVIEW_REQUIRED"})
+    if stage=="verify" and not audit:output=[r for r in output if r["status"]!="MODEL_INCOMPLETE"]
     write(tmp/{"index":"indexed.json","correct":"corrected.json","verify":"verified.json"}[stage],output)
     if stage=="verify" and not audit:
         original=sum(choose(row,{**results[row["id"]],"corrected":"REJECT"})["status"]=="MODEL_VERIFIED" for row in rows if row["id"] in results)
@@ -329,5 +347,7 @@ def run(tmp,session,stage):
 if __name__=="__main__":
     mode,tmp,session,*args=sys.argv[1:]
     if mode=="prefetch": raise SystemExit(prefetch(pathlib.Path(tmp),session))
-    if mode=="run": run(pathlib.Path(tmp),session,*args)
+    if mode=="run":
+        try:run(pathlib.Path(tmp),session,*args)
+        except RecoverableInterruption:raise SystemExit(75) from None
     else: raise SystemExit("LLM_MODE")

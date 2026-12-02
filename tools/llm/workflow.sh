@@ -250,7 +250,11 @@ cleanup() {
   local rc=0
   if [ -f "$GOOGLE_APPLICATION_CREDENTIALS" ] && [ -f "$tmp/comparison-session" ]; then
     gpu=$(cat "$tmp/comparison-session")
-    check stop-session 90 "${cli[@]}" stop -s "$gpu" || rc=$?
+    # A disconnected runtime can already be gone. Do not confuse a failed
+    # stop request with a failed cleanup: the authenticated post-check decides.
+    if ! check stop-session 90 "${cli[@]}" stop -s "$gpu"; then
+      echo "COLAB_STOP_UNCONFIRMED_CHECKING_ASSIGNMENTS"
+    fi
     python tools/llm/session-check.py POST || rc=$?
   fi
   rm -rf "$tmp"

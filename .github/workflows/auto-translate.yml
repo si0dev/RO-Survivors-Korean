@@ -47,6 +47,12 @@ on:
       - 'test/llm-update.test.mjs'
       - 'test/translation-concurrency.test.mjs'
       - 'test/translation-publication.sh'
+      - 'test/discord-notify-test.py'
+      - 'test/translation-quality.test.mjs'
+      - 'tools/translation-quality.mjs'
+      - 'tools/import.mjs'
+      - '.github/workflows/kaggle-translation-worker.yml'
+      - '.github/workflows/colab-translation-worker.yml'
       - 'test/wiki-scan-retry.test.mjs'
 permissions:
   contents: read
@@ -74,7 +80,7 @@ jobs:
           python tools/llm/pipeline-test.py -v
           python test/discord-notify-test.py -v
           python -m compileall -q tools/llm
-          bash -n tools/llm/workflow.sh tools/llm/drive-transfer.sh tools/llm/finalize-update.sh tools/llm/publish-reviewed.sh tools/llm/recover-deferred.sh
+          for script in tools/llm/*.sh; do bash -n "$script"; done
           bash test/translation-publication.sh
           bash test/colab-adc-failover.sh
           bash test/isolated-adc-worker.sh
@@ -156,6 +162,9 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
       - name: Validate task-specific state request
         if: github.event_name == 'workflow_dispatch' && startsWith(inputs.operation, 'manual-')
         env:
@@ -214,7 +223,7 @@ jobs:
         run: bash tools/llm/publish-reviewed.sh
   inventory:
     needs: contract
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.operation == 'translate') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Recover verified translation:') || startsWith(github.event.head_commit.message, 'Run automatic translation:'))))
+    if: (github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.operation == 'translate') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Recover verified translation:') || startsWith(github.event.head_commit.message, 'Run automatic translation:'))))) || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'verify-provider-handoff' && github.actor == github.repository_owner && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -222,8 +231,9 @@ jobs:
       pull-requests: write
       actions: read
     outputs:
-      ready: ${{ steps.plan.outcome == 'success' || steps.recover.outcome == 'success' }}
-      pending: ${{ steps.recover.outputs.pending || steps.plan.outputs.pending }}
+      ready: ${{ steps.smoke.outputs.ready == 'true' || steps.plan.outputs.ready == 'true' || steps.recover.outcome == 'success' }}
+      smoke: ${{ steps.smoke.outputs.ready == 'true' }}
+      pending: ${{ steps.smoke.outputs.pending || steps.recover.outputs.pending || steps.plan.outputs.pending }}
       recovered: ${{ steps.recover.outcome == 'success' }}
       recover_run: ${{ steps.mode.outputs.run }}
     steps:
@@ -241,8 +251,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci-dependencies.sh restore rclone
+      - name: Prepare synthetic provider handoff fixture (owner-only PR)
+        id: smoke
+        if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'verify-provider-handoff' && github.actor == github.repository_owner && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: |
+          umask 077
+          mkdir -p "$UPDATE_DIR" "$LLM_DIR"
+          node --input-type=module <<'JS'
+          import {identify} from './src/core.mjs';
+          import {plan} from './tools/llm/update.mjs';
+          import {writeFileSync} from 'node:fs';
+          const rows=await Promise.all(['Deals 120% ATK damage.','Restores 10 HP.'].map((en,i)=>identify({kind:'ui',key:'synthetic-provider-'+i,en})));
+          const p=await plan({build:'synthetic-provider-smoke',rows},{build:'synthetic-provider-smoke',rows:[]},{});
+          if(p.pending.length!==2)throw Error('SMOKE_PLAN_INVALID');
+          writeFileSync(process.env.UPDATE_DIR+'/plan.json',JSON.stringify(p),{mode:0o600});
+          JS
+          node tools/llm/update-transfer.mjs pack-plan "$UPDATE_DIR" "$RUNNER_TEMP/translation-input"
+          bash tools/llm/drive-transfer.sh put input "$RUNNER_TEMP/translation-input"
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+          echo 'pending=2' >> "$GITHUB_OUTPUT"
       - name: Select normal or recovery mode
         id: mode
+        if: github.ref == 'refs/heads/main'
         env:
           REQUESTED_RUN: ${{ inputs.recover_run || '' }}
           PUSH_MESSAGE: ${{ github.event_name == 'push' && github.event.head_commit.message || '' }}
@@ -276,13 +309,7 @@ jobs:
           git fetch --no-tags origin "$source_sha"
           # Translation data may change while the verified results are waiting.
           # Finalization compares each candidate with the latest catalog.
-          git diff --quiet "$source_sha" "$GITHUB_SHA" -- src/core.mjs tools/llm/update-transfer.mjs tools/llm/live-audit.mjs
-          node --input-type=module -e '
-            import {execFileSync} from "node:child_process";
-            import {wikiRuntimeKey} from "./tools/wiki-verification-key.mjs";
-            const key = sha => wikiRuntimeKey(...["src/browser.mjs","src/session.mjs","package.json"].map(path => execFileSync("git",["show",sha+":"+path],{encoding:"utf8"})));
-            if(key(process.argv[1]) !== key(process.argv[2])) throw Error("TRANSLATION_RUNTIME_CHANGED");
-          ' "$source_sha" "$GITHUB_SHA"
+          node tools/llm/update-transfer.mjs compatible "$source_sha" "$GITHUB_SHA"
           # Decrypt using the source run's authenticated key, then reseal for this run.
           bash tools/llm/drive-transfer.sh get input "$RUNNER_TEMP/translation-input" "$SOURCE_RUN"
           GITHUB_RUN_ID="$SOURCE_RUN" node tools/llm/update-transfer.mjs unpack-plan "$RUNNER_TEMP/translation-input" "$UPDATE_DIR" "$LLM_DIR"
@@ -297,40 +324,100 @@ jobs:
           node tools/llm/update-transfer.mjs pack-plan "$UPDATE_DIR" "$RUNNER_TEMP/translation-input"
           echo "pending=$pending" >> "$GITHUB_OUTPUT"
       - name: Restore browser dependencies from release
-        if: steps.mode.outputs.run == ''
+        if: github.ref == 'refs/heads/main' && steps.mode.outputs.run == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci-dependencies.sh restore browser
       - name: Extract current game and wiki changes
-        id: plan
-        if: steps.mode.outputs.run == ''
+        if: github.ref == 'refs/heads/main' && steps.mode.outputs.run == ''
         run: |
           umask 077
           mkdir -p "$UPDATE_DIR" "$LLM_DIR"
+          node tools/llm/update-transfer.mjs refresh-management "$GITHUB_SHA"
           node tools/llm/extract-update.mjs "$UPDATE_DIR/game.json"
           node tools/extract-wiki.mjs --output "$UPDATE_DIR/wiki.json"
-          node tools/llm/update.mjs plan "$UPDATE_DIR" "$LLM_DIR"
+      - name: Collect retained verified identities
+        if: github.ref == 'refs/heads/main' && steps.mode.outputs.run == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$UPDATE_DIR"
+          printf '[]\n' > "$UPDATE_DIR/retained.json"
+          tmp=$(mktemp -d "$RUNNER_TEMP/ro-retained.XXXXXX")
+          trap 'rm -rf "$tmp"' EXIT
+          bash tools/llm/drive-transfer.sh list-retained > "$tmp/runs"
+          while IFS=$'\t' read -r source_run source_sha; do
+            [[ -n "$source_run" ]] || continue
+            git fetch --no-tags origin "$source_sha"
+            if ! node tools/llm/update-transfer.mjs compatible "$source_sha" "$GITHUB_SHA"; then
+              echo "Retained run $source_run has incompatible runtime inputs; not reserving its IDs."
+              continue
+            fi
+            rm -rf "$tmp/input" "$tmp/result" "$tmp/plan" "$tmp/llm"
+            bash tools/llm/drive-transfer.sh get input "$tmp/input" "$source_run"
+            bash tools/llm/drive-transfer.sh get result "$tmp/result" "$source_run"
+            GITHUB_RUN_ID="$source_run" node tools/llm/update-transfer.mjs unpack-plan "$tmp/input" "$tmp/plan" "$tmp/llm"
+            GITHUB_RUN_ID="$source_run" node tools/llm/update-transfer.mjs unpack-result "$tmp/result" "$tmp/llm"
+            node tools/llm/update-transfer.mjs collect-retained "$tmp/plan" "$tmp/llm" "$UPDATE_DIR/retained.json"
+          done < "$tmp/runs"
+      - name: Plan against current management and publication
+        id: plan
+        if: github.ref == 'refs/heads/main' && steps.mode.outputs.run == ''
+        env:
+          RO_TRANSLATION_LIMIT: ${{ vars.RO_TRANSLATION_LIMIT || '200' }}
+        run: |
+          umask 077
+          node tools/llm/update-transfer.mjs refresh-management "$GITHUB_SHA"
+          mkdir -p "$UPDATE_DIR/published"
+          git fetch --no-tags --depth=1 origin refs/heads/translation-data
+          git show FETCH_HEAD:ko.json > "$UPDATE_DIR/published/ko.json"
+          git show FETCH_HEAD:manifest.json > "$UPDATE_DIR/published/manifest.json"
+          node tools/llm/update.mjs plan "$UPDATE_DIR" "$LLM_DIR" "$UPDATE_DIR/published" "$UPDATE_DIR/retained.json"
           pending=$(node -p 'require(process.env.LLM_DIR+"/pending.json").length')
           echo "pending=$pending" >> "$GITHUB_OUTPUT"
+          node -e 'const p=require(process.env.UPDATE_DIR+"/plan.json"); if(!/^[0-9a-f]{7,64}$/i.test(p.build))throw Error("Invalid game build"); console.log("build="+p.build); console.log("build_changed="+Boolean(p.publishedBuild&&p.build!==p.publishedBuild)); console.log("ready="+p.needsFinalization)' >> "$GITHUB_OUTPUT"
           echo "Translation candidates requiring model processing: $pending"
-      - name: Notify newly discovered translation candidates
-        if: steps.plan.outcome == 'success'
+      - name: Restore game-update notification marker
+        id: game_notice
+        if: steps.plan.outcome == 'success' && steps.plan.outputs.build_changed == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/ro-game-notice
+          key: ro-game-notice-v1-${{ steps.plan.outputs.build }}
+      - name: Notify game update once per observed build
+        id: notify_game
+        if: steps.plan.outcome == 'success' && steps.plan.outputs.build_changed == 'true' && steps.game_notice.outputs.cache-hit != 'true'
         continue-on-error: true
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-        run: python3 tools/llm/discord-notify.py inventory "$UPDATE_DIR/plan.json"
+        run: |
+          python3 tools/llm/discord-notify.py inventory "$UPDATE_DIR/plan.json"
+          mkdir -p "$RUNNER_TEMP/ro-game-notice"
+          touch "$RUNNER_TEMP/ro-game-notice/delivered"
+      - name: Save delivered game-update marker
+        if: steps.notify_game.outputs.delivered == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/ro-game-notice
+          key: ro-game-notice-v1-${{ steps.plan.outputs.build }}
       - name: Seal immutable production plan
-        if: steps.plan.outcome == 'success'
+        if: steps.plan.outputs.ready == 'true'
         env:
           AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: node tools/llm/update-transfer.mjs pack-plan "$UPDATE_DIR" "$RUNNER_TEMP/translation-input"
       - name: Transfer sealed plan privately
-        if: steps.plan.outcome == 'success' || steps.recover.outcome == 'success'
+        if: steps.plan.outputs.ready == 'true' || steps.recover.outcome == 'success'
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: bash tools/llm/drive-transfer.sh put input "$RUNNER_TEMP/translation-input"
       - name: Seal the result for plans that do not need models
-        if: steps.plan.outcome == 'success' && steps.plan.outputs.pending == '0'
+        if: steps.plan.outputs.ready == 'true' && steps.plan.outputs.pending == '0'
         env:
           AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: |
@@ -338,7 +425,7 @@ jobs:
           printf '[]\n' > "$LLM_DIR/verified.json"
           node tools/llm/update-transfer.mjs pack-result "$LLM_DIR" "$RUNNER_TEMP/translation-result"
       - name: Transfer verified results available without a new GPU session
-        if: success() && (steps.recover.outcome == 'success' || (steps.plan.outcome == 'success' && steps.plan.outputs.pending == '0'))
+        if: success() && (steps.recover.outcome == 'success' || (steps.plan.outputs.ready == 'true' && steps.plan.outputs.pending == '0'))
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: bash tools/llm/drive-transfer.sh put result "$RUNNER_TEMP/translation-result"
@@ -348,46 +435,47 @@ jobs:
     needs: inventory
     if: needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.inventory.outputs.recovered != 'true'
     uses: ./.github/workflows/kaggle-translation-worker.yml
+    with:
+      smoke_interrupt: ${{ needs.inventory.outputs.smoke == 'true' }}
     secrets:
       KAGGLE: ${{ secrets.KAGGLE_API_TOKEN }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
-      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
   adc_primary:
     needs: [inventory, kaggle_primary]
-    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.kaggle_primary.result == 'success' && needs.kaggle_primary.outputs.availability == 'retry'
+    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.kaggle_primary.result == 'success' && (needs.kaggle_primary.outputs.availability == 'retry' || needs.kaggle_primary.outputs.availability == 'partial')
     uses: ./.github/workflows/colab-translation-worker.yml
     with:
       slot: 1
       mode: update
+      resume: ${{ needs.kaggle_primary.outputs.availability == 'partial' }}
     secrets:
       ADC: ${{ secrets.COLAB_ADC_JSON }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
-      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
   adc_v2:
-    needs: [inventory, adc_primary]
-    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.adc_primary.result == 'success' && needs.adc_primary.outputs.availability == 'retry'
+    needs: [inventory, kaggle_primary, adc_primary]
+    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.adc_primary.result == 'success' && (needs.adc_primary.outputs.availability == 'retry' || needs.adc_primary.outputs.availability == 'partial')
     uses: ./.github/workflows/colab-translation-worker.yml
     with:
       slot: 2
       mode: update
+      resume: ${{ needs.kaggle_primary.outputs.availability == 'partial' || needs.adc_primary.outputs.availability == 'partial' }}
     secrets:
       ADC: ${{ secrets.COLAB_ADC_JSON_V2 }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
-      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
   adc_v3:
-    needs: [inventory, adc_v2]
-    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.adc_v2.result == 'success' && needs.adc_v2.outputs.availability == 'retry'
+    needs: [inventory, kaggle_primary, adc_primary, adc_v2]
+    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true' && needs.inventory.outputs.pending != '0' && needs.adc_v2.result == 'success' && (needs.adc_v2.outputs.availability == 'retry' || needs.adc_v2.outputs.availability == 'partial')
     uses: ./.github/workflows/colab-translation-worker.yml
     with:
       slot: 3
       mode: update
+      resume: ${{ needs.kaggle_primary.outputs.availability == 'partial' || needs.adc_primary.outputs.availability == 'partial' || needs.adc_v2.outputs.availability == 'partial' }}
     secrets:
       ADC: ${{ secrets.COLAB_ADC_JSON_V3 }}
       DRIVE: ${{ secrets.RCLONE_CONFIG_V2 }}
-      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
   finish:
     needs: [inventory, kaggle_primary, adc_primary, adc_v2, adc_v3]
-    if: always() && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true'
+    if: always() && github.ref == 'refs/heads/main' && needs.inventory.result == 'success' && needs.inventory.outputs.ready == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:
@@ -395,18 +483,20 @@ jobs:
       queue: max
     permissions:
       contents: write
-      pull-requests: write
+      actions: write
+      pull-requests: read
     outputs:
       committed: ${{ steps.publish.outputs.committed }}
       retryable: ${{ steps.publish.outputs.retryable }}
       deferred: ${{ steps.gate.outputs.ready == 'false' || steps.publish.outputs.deferred == 'true' }}
     env:
       HAS_PENDING: ${{ needs.inventory.outputs.pending != '0' }}
-      HAS_SELECTED: ${{ needs.inventory.outputs.recovered == 'true' || (needs.kaggle_primary.result == 'success' && needs.kaggle_primary.outputs.availability == 'allocated') || (needs.adc_primary.result == 'success' && needs.adc_primary.outputs.availability == 'allocated') || (needs.adc_v2.result == 'success' && needs.adc_v2.outputs.availability == 'allocated') || (needs.adc_v3.result == 'success' && needs.adc_v3.outputs.availability == 'allocated') }}
+      SAFE_EXHAUSTED: ${{ needs.adc_v3.result == 'success' && needs.adc_v3.outputs.availability == 'retry' }}
+      HAS_SELECTED: ${{ needs.inventory.outputs.recovered == 'true' || (needs.kaggle_primary.result == 'success' && (needs.kaggle_primary.outputs.availability == 'allocated' || needs.kaggle_primary.outputs.availability == 'partial')) || (needs.adc_primary.result == 'success' && (needs.adc_primary.outputs.availability == 'allocated' || needs.adc_primary.outputs.availability == 'partial')) || (needs.adc_v2.result == 'success' && (needs.adc_v2.outputs.availability == 'allocated' || needs.adc_v2.outputs.availability == 'partial')) || (needs.adc_v3.result == 'success' && (needs.adc_v3.outputs.availability == 'allocated' || needs.adc_v3.outputs.availability == 'partial')) }}
     steps:
-      - name: Require complete verified results when models were needed
+      - name: Require independently verified results when models were needed
         run: |
-          if [[ "$HAS_PENDING" == true && "$HAS_SELECTED" != true ]]; then
+          if [[ "$HAS_PENDING" == true && "$HAS_SELECTED" != true && "$SAFE_EXHAUSTED" != true ]]; then
             echo "No successful translation worker; no translation candidates imported."
             exit 1
           fi
@@ -424,10 +514,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci-dependencies.sh restore rclone
+      - name: Seal empty model result after confirmed safe exhaustion
+        if: env.HAS_PENDING == 'true' && env.HAS_SELECTED != 'true' && env.SAFE_EXHAUSTED == 'true'
+        env:
+          AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: |
+          umask 077
+          mkdir -p "$LLM_DIR"
+          printf '[]\n' > "$LLM_DIR/verified.json"
+          node tools/llm/update-transfer.mjs pack-result "$LLM_DIR" "$RUNNER_TEMP/translation-result"
+          bash tools/llm/drive-transfer.sh put result "$RUNNER_TEMP/translation-result"
       - name: Check finalization-only blockers
         id: gate
         env:
-          GH_TOKEN: ${{ secrets.TRANSLATION_UPDATE_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
         run: |
           active=$(bash tools/llm/drive-transfer.sh state-count)
@@ -463,25 +564,79 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci-dependencies.sh restore browser
-      - name: Reconcile, validate and open candidate update pull request
+      - name: Reconcile, validate and publish verified translation data
         id: publish
         if: steps.gate.outputs.ready == 'true'
         env:
-          GH_TOKEN: ${{ secrets.TRANSLATION_UPDATE_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+          RECOVERED: ${{ needs.inventory.outputs.recovered }}
         run: bash tools/llm/finalize-update.sh
-      - name: Notify candidate pull request
-        if: steps.publish.outputs.committed == 'true'
+      - name: Notify newly exhausted item-level quality attempts
+        if: steps.publish.outcome == 'success' && steps.publish.outputs.manual_review != '' && steps.publish.outputs.manual_review != '0'
         continue-on-error: true
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          GH_TOKEN: ${{ github.token }}
-          COUNT: ${{ steps.publish.outputs.count }}
-        run: |
-          pr=$(gh pr view "automation/translation-update-$GITHUB_RUN_ID" --json url --jq .url)
-          python3 tools/llm/discord-notify.py candidate "$COUNT" "$pr"
+          COUNT: ${{ steps.publish.outputs.manual_review }}
+        run: python3 tools/llm/discord-notify.py manual-review "$COUNT"
       - if: always()
         run: rm -rf "$RUNNER_TEMP/translation-input" "$RUNNER_TEMP/translation-result" "$RUNNER_TEMP/ro-update" "$RUNNER_TEMP/ro-update-llm"
+  provider_handoff_smoke:
+    needs: [inventory, kaggle_primary, adc_primary, adc_v2, adc_v3]
+    if: always() && !cancelled() && (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'verify-provider-handoff' && github.actor == github.repository_owner && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Restore rclone dependencies from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore rclone
+      - name: Verify actual GPU checkpoint handoff (synthetic data only)
+        env:
+          AUDIT_SEAL_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+          KAGGLE_PARTIAL: ${{ needs.kaggle_primary.result == 'success' && needs.kaggle_primary.outputs.availability == 'partial' }}
+          COLAB_COMPLETED: ${{ (needs.adc_primary.result == 'success' && needs.adc_primary.outputs.availability == 'allocated') || (needs.adc_v2.result == 'success' && needs.adc_v2.outputs.availability == 'allocated') || (needs.adc_v3.result == 'success' && needs.adc_v3.outputs.availability == 'allocated') }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d "$RUNNER_TEMP/provider-smoke.XXXXXX")
+          cleanup() {
+            status=$?
+            trap - EXIT
+            bash tools/llm/drive-transfer.sh delete || status=1
+            rm -rf "$tmp"
+            exit "$status"
+          }
+          trap cleanup EXIT
+          test "$KAGGLE_PARTIAL" = true
+          test "$COLAB_COMPLETED" = true
+          bash tools/llm/drive-transfer.sh get input "$tmp/input"
+          bash tools/llm/drive-transfer.sh get result "$tmp/result"
+          node tools/llm/update-transfer.mjs unpack-plan "$tmp/input" "$tmp/plan" "$tmp/llm"
+          node tools/llm/update-transfer.mjs unpack-result "$tmp/result" "$tmp/llm"
+          node --input-type=module - "$tmp" <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync} from 'node:fs';
+          import {assemble} from './tools/llm/update.mjs';
+          const dir=process.argv[2],read=p=>JSON.parse(readFileSync(dir+'/'+p,'utf8'));
+          const plan=read('plan/plan.json'),results=read('llm/verified.json');
+          assert.equal(plan.build,'synthetic-provider-smoke');
+          assert.equal(plan.pending.length,2);
+          const work=await assemble(plan,results);
+          assert.equal(work.rows.length,2);
+          assert.equal(work.unresolved.length,0);
+          console.log('LIVE_PROVIDER_HANDOFF_PASS: 2/2 synthetic rows, both sessions cleaned');
+          JS
+
   discard:
     needs: [inventory, kaggle_primary, adc_primary, adc_v2, adc_v3, finish]
     if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.inventory.result != 'skipped'
@@ -502,21 +657,15 @@ jobs:
         env:
           RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
           GH_TOKEN: ${{ github.token }}
-          COMMITTED: ${{ needs.finish.outputs.committed }}
           DEFERRED: ${{ needs.finish.outputs.deferred }}
           FINISH: ${{ needs.finish.result }}
           RECOVERED: ${{ needs.inventory.outputs.recovered }}
           SOURCE_RUN: ${{ needs.inventory.outputs.recover_run }}
         run: |
           set -euo pipefail
-          # Keep a published candidate's sealed input until the PR closes,
-          # so a stale PR can be rebuilt without allocating another GPU.
-          if [[ "$COMMITTED" == true ]]; then
-            bash tools/llm/drive-transfer.sh keep-if-complete
-            if [[ "$RECOVERED" == true && -n "$SOURCE_RUN" ]]; then
-              bash tools/llm/drive-transfer.sh delete "" "" "$SOURCE_RUN"
-            fi
-          elif [[ "$FINISH" == success && "$DEFERRED" != true ]]; then
+          # Once validated data is committed and deployment is dispatched,
+          # the main history can recover publication without GPU results.
+          if [[ "$FINISH" == success && "$DEFERRED" != true ]]; then
             bash tools/llm/drive-transfer.sh delete
             if [[ "$RECOVERED" == true && -n "$SOURCE_RUN" ]]; then
               bash tools/llm/drive-transfer.sh delete "" "" "$SOURCE_RUN"
@@ -530,10 +679,10 @@ jobs:
             fi
           fi
           bash tools/llm/drive-transfer.sh prune
-          # Drain further sealed results after a recovered batch was a no-op.
+          # Drain further sealed results after successful recovery.
           # The existing state job serializes discovery; this never starts a
           # fresh translation inventory or a GPU.
-          if [[ "$RECOVERED" == true && "$FINISH" == success && "$DEFERRED" != true && "$COMMITTED" != true ]]; then
+          if [[ "$RECOVERED" == true && "$FINISH" == success && "$DEFERRED" != true ]]; then
             gh workflow run auto-translate.yml --ref main -f operation=drain-deferred
           fi
 
@@ -545,7 +694,8 @@ jobs:
       (needs.contract.result == 'failure' || needs.inventory.result == 'failure' ||
        needs.kaggle_primary.result == 'failure' || needs.adc_primary.result == 'failure' ||
        needs.adc_v2.result == 'failure' || needs.adc_v3.result == 'failure' ||
-       needs.finish.result == 'failure' || needs.discard.result == 'failure')
+       needs.finish.result == 'failure' || needs.discard.result == 'failure' ||
+       (needs.adc_v3.result == 'success' && (needs.adc_v3.outputs.availability == 'retry' || needs.adc_v3.outputs.availability == 'partial')))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -564,8 +714,8 @@ jobs:
           ADC1: ${{ needs.adc_primary.result }}
           ADC2: ${{ needs.adc_v2.result }}
           ADC3: ${{ needs.adc_v3.result }}
-          EXHAUSTED: ${{ needs.adc_v3.outputs.availability == 'retry' }}
-          VERIFIED: ${{ needs.inventory.result == 'success' && (needs.inventory.outputs.pending == '0' || needs.inventory.outputs.recovered == 'true' || needs.kaggle_primary.outputs.availability == 'allocated' || needs.adc_primary.outputs.availability == 'allocated' || needs.adc_v2.outputs.availability == 'allocated' || needs.adc_v3.outputs.availability == 'allocated') }}
+          EXHAUSTED: ${{ needs.adc_v3.result == 'success' && (needs.adc_v3.outputs.availability == 'retry' || needs.adc_v3.outputs.availability == 'partial') }}
+          VERIFIED: ${{ needs.inventory.result == 'success' && (needs.inventory.outputs.pending == '0' || needs.inventory.outputs.recovered == 'true' || (needs.kaggle_primary.outputs.availability == 'allocated' || needs.kaggle_primary.outputs.availability == 'partial') || (needs.adc_primary.outputs.availability == 'allocated' || needs.adc_primary.outputs.availability == 'partial') || (needs.adc_v2.outputs.availability == 'allocated' || needs.adc_v2.outputs.availability == 'partial') || (needs.adc_v3.outputs.availability == 'allocated' || needs.adc_v3.outputs.availability == 'partial')) }}
         run: |
           set -euo pipefail
           stop() {
@@ -585,8 +735,12 @@ jobs:
             # No GPU worker has run. Only retry known extraction/transfer stages.
             jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100")
             jq -e 'any(.jobs[] | select(.name == "inventory") | .steps[]; .conclusion == "failure" and (.name == "Extract current game and wiki changes" or .name == "Restore browser dependencies from release" or .name == "Transfer sealed plan privately" or .name == "Restore rclone dependencies from release"))' <<< "$jobs" >/dev/null || stop "Inventory failed outside a retryable extraction or transfer stage."
-          elif [[ "$FINISH" == failure && "$EXHAUSTED" == true ]]; then
-            # The worker chain reported safe exhaustion; the next run can allocate again.
+          elif [[ "$FINISH" == success && "$EXHAUSTED" == true ]]; then
+            # Any verified subset was integrated or retained privately. Fresh inventory
+            # excludes completed identities and only retries missing model results.
+            :
+          elif [[ "$FINISH" == failure && "$EXHAUSTED" == true && "$VERIFIED" != true ]]; then
+            # The worker chain reported safe exhaustion without verified results.
             :
           elif [[ "$FINISH" == failure && "$VERIFIED" == true ]]; then
             jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100")
@@ -600,7 +754,8 @@ jobs:
           # Avoid duplicate retries while another production run is queued.
           runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=main&per_page=100")
           if jq -e --argjson id "$GITHUB_RUN_ID" 'any(.workflow_runs[]; .id != $id and .path == ".github/workflows/auto-translate.yml" and (.status == "queued" or .status == "pending" or .status == "waiting" or .status == "requested") and (.event == "schedule" or .event == "workflow_dispatch" or .event == "push"))' <<< "$runs" >/dev/null; then
-            stop "Another automatic translation run is already queued; no additional dispatch."
+            echo "Another automatic translation run is already queued; no additional dispatch."
+            exit 0
           fi
           next=$((ATTEMPT + 1))
           gh workflow run auto-translate.yml --repo "$GITHUB_REPOSITORY" --ref main -f operation=translate -f "retry_attempt=$next" -f "recover_run=$recover"
@@ -612,7 +767,7 @@ jobs:
       always() && !cancelled() && github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Recover verified translation:') || startsWith(github.event.head_commit.message, 'Run automatic translation:')))) &&
-      contains(needs.*.result, 'failure')
+      (contains(needs.*.result, 'failure') || (needs.adc_v3.result == 'success' && (needs.adc_v3.outputs.availability == 'retry' || needs.adc_v3.outputs.availability == 'partial'))) && needs.followup.result != 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     continue-on-error: true
@@ -624,6 +779,8 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           RESULTS: ${{ toJSON(needs) }}
+          EXHAUSTED: ${{ needs.adc_v3.result == 'success' && (needs.adc_v3.outputs.availability == 'retry' || needs.adc_v3.outputs.availability == 'partial') }}
         run: |
           mapfile -t failed < <(jq -r 'to_entries[] | select(.value.result == "failure") | .key' <<< "$RESULTS")
+          if [[ "$EXHAUSTED" == true ]]; then failed+=(gpu-fallback-exhausted); fi
           python3 tools/llm/discord-notify.py failure "${failed[@]}"

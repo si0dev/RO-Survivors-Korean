@@ -137,7 +137,8 @@ function formatManagementFile(name,data){
 
 export async function saveParts(base,extra,rows=[],directory='translations'){
  const previous=await loadCatalog(directory);
+ const metadata=JSON.parse(await readFile(join(directory,'catalog.json'),'utf8'));
  const {catalog,files,common}=rebuildCatalog(base,extra,previous,rows);
- const output={catalog,common,...files};
+ const output={catalog:{...metadata,...catalog},common,...files};
  for(const [name,data] of Object.entries(output))await writeFile(join(directory,name+'.json'),formatManagementFile(name,data));
 }

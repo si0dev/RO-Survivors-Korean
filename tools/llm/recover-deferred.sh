@@ -23,7 +23,7 @@ while IFS=$'\t' read -r pr head branch; do
 done < <(jq -r '.[] | select(.isCrossRepository==false and (.headRefName|test("^automation/translation-update-[0-9]+$"))) | [.number,.headRefOid,.headRefName] | @tsv' <<< "$prs")
 open=$(gh pr list --state open --base main --json headRefName --jq '[.[] | select(.headRefName | startswith("automation/translation-update"))] | length')
 [[ "$open" == 0 ]] || exit 0
-run=$(bash tools/llm/drive-transfer.sh find-deferred)
+run=$(bash tools/llm/drive-transfer.sh find-deferred "$latest")
 if [[ -n "$run" ]]; then
   gh workflow run auto-translate.yml --ref main -f operation=translate -f "recover_run=$run"
 fi

@@ -55,3 +55,40 @@ test('repository migration advances the publication version even when data is un
  const next=await preparePublication({...pack,entries:{[id]:entry('수정')}},migrated,{},'0.4.20');
  assert.equal(next.manifest.translationVersion,'0.4.21');
 });
+
+test('reject a previous manifest that identifies a different game build',async()=>{
+ const first=await preparePublication(pack);
+ await assert.rejects(()=>preparePublication(pack,{...first,manifest:{...first.manifest,gameBuild:'different'}}),/Invalid previous publication/);
+});
+test('rollback restores validated translations with a forward publication version',async()=>{
+ const first=await preparePublication(pack);
+ const changed=await preparePublication({...pack,entries:{[id]:entry('수정')}},first);
+ const restored=await preparePublication(pack,changed);
+ assert.equal(restored.changed,true);
+ assert.equal(restored.manifest.translationVersion,'0.4.2');
+ assert.equal(restored.manifest.translationHash,await sha256(restored.raw));
+ assert.deepEqual(JSON.parse(restored.raw).entries,pack.entries);
+});
+
+test('manual publication checks changed records against current independent game and wiki sources',async()=>{
+ const {changedRecords,verifyCurrentRecords}=await import('../tools/verify-current-records.mjs');
+ const {identify}=await import('../src/core.mjs');
+ const [game,wiki,old,changed]=await Promise.all([
+  identify({kind:'ui',key:'live-manual',en:'Damage +2'}),
+  identify({kind:'wiki',key:'New label',en:'New label'}),
+  identify({kind:'ui',key:'legacy',en:'Retired label'}),
+  identify({kind:'ui',key:'live-manual',en:'Damage +3'})
+ ]);
+ const record=(r,ko)=>({sourceHash:r.sourceHash,ko,placeholders:[],...(r.kind==='wiki'?{scope:'wiki'}:{})});
+ const before={entries:{[old.id]:record(old,'이전 항목'),[game.id]:record(game,'피해 +2')}};
+ const after={entries:{...before.entries,[game.id]:record(game,'피해량 +2'),[wiki.id]:record(wiki,'새 항목')}};
+ const rows=changedRecords(before,after);
+ assert.deepEqual(rows.map(r=>r.id),[game.id,wiki.id]);
+ const g={build:'current',rows:[game]},w={build:'current',rows:[wiki]};
+ await verifyCurrentRecords(rows,g,w);
+ await assert.rejects(()=>verifyCurrentRecords(rows,{build:'current',rows:[changed]},w),/SOURCE_CHANGED/);
+ await assert.rejects(()=>verifyCurrentRecords(rows,g,{build:'current',rows:[]}),/SOURCE_NOT_OBSERVED/);
+ await assert.rejects(()=>verifyCurrentRecords(rows,g,{...w,build:'different'}),/SOURCE_BUILD_MISMATCH/);
+ await assert.rejects(()=>verifyCurrentRecords(changedRecords(before,{entries:{...before.entries,[game.id]:record(game,'피해 +9')}}),g,w),/NUMERIC_MISMATCH/);
+ assert.deepEqual(changedRecords(before,{...before,version:'9.9.9'}),[]);
+});

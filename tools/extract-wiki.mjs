@@ -191,8 +191,9 @@ try{
  console.log('AUDIT '+JSON.stringify({build:currentBuild,scope:'wiki',unmatched:unmatched.length}));
  for(const [id,r] of unmatched)console.log('UNMATCHED '+JSON.stringify({id,sourceHash:r.sourceHash}));
  if(output){
-  const rows=all?await Promise.all([...source].map(key=>identify({kind:'wiki',key,en:key}))):missing;
-  await writeFile(output,JSON.stringify({build:currentBuild,rows}),{mode:0o600});
+  const allRows=await Promise.all([...source].map(key=>identify({kind:'wiki',key,en:key})));
+  const rows=all?allRows:missing;
+  await writeFile(output,JSON.stringify({build:currentBuild,rows,observed:allRows.map(({id,sourceHash,kind})=>({id,sourceHash,kind}))}),{mode:0o600});
   if(all)console.log('WIKI_ALL_EXTRACTED='+rows.length);
  }
  else for(const row of missing)console.log('WIKIROW '+JSON.stringify(privateDetails?row:{id:row.id,sourceHash:row.sourceHash}));
