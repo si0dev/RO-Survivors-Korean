@@ -1,0 +1,116 @@
+name: One-time private game preservation
+on:
+  push:
+    branches: [temporary/game-preservation-20261202]
+    paths: [.github/workflows/private-game-preservation.yml]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Restore private Drive transfer dependency
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore rclone
+      - name: Capture publicly served static files
+        run: |
+          mkdir -p "$RUNNER_TEMP/ro-preservation"
+          python3 - "$RUNNER_TEMP/ro-preservation" <<'PY'
+          import sys, pathlib, urllib.request, urllib.parse, re, json, hashlib, time, html.parser, collections
+          root=pathlib.Path(sys.argv[1]); origin='https://ro-survivors.com'
+          queue=collections.deque([origin+'/',origin+'/talents.html',origin+'/descargas.html',origin+'/assets/manifest.json'])
+          seen=set(); results=[]; total=0
+          extensions=r'(?:m?js|css|json|webmanifest|png|jpe?g|webp|gif|svg|ico|avif|woff2?|ttf|otf|mp3|ogg|wav|m4a|bin|atlas|wasm|spr|act|bmp|webm|mp4)'
+          def enqueue(value,base):
+              if not isinstance(value,str) or len(value)>1000: return
+              u=urllib.parse.urlsplit(urllib.parse.urljoin(base,value))
+              if u.scheme!='https' or u.netloc!='ro-survivors.com' or not (u.path.startswith(('/assets/','/build/','/static/','/fonts/','/images/','/audio/','/sprites/')) or re.fullmatch(r'/[^/]+\.(?:html|css|js|webmanifest|ico|png)',u.path,re.I)): return
+              if not re.search(r'\.'+extensions+r'$',u.path,re.I) and not u.path.endswith('.html'): return
+              if '..' in urllib.parse.unquote(u.path).split('/') or '\\' in urllib.parse.unquote(u.path): return
+              url=urllib.parse.urlunsplit((u.scheme,u.netloc,u.path,u.query,''))
+              if url not in seen: queue.append(url)
+          class Page(html.parser.HTMLParser):
+              def __init__(self,base): super().__init__(); self.base=base
+              def handle_starttag(self,tag,attrs):
+                  for k,v in attrs:
+                      if k in ('src','href','poster') and v and tag in ('script','link','img','source','video','audio','a'): enqueue(v,self.base)
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  if urllib.parse.urlsplit(newurl).netloc!='ro-survivors.com' or not newurl.startswith('https://'): raise ValueError('external redirect')
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          opener=urllib.request.build_opener(Redirect())
+          start=time.monotonic()
+          while queue and len(seen)<12000 and total<3*1024**3 and time.monotonic()-start<1200:
+              url=queue.popleft()
+              if url in seen: continue
+              seen.add(url)
+              p=urllib.parse.urlsplit(url); rel=p.path.lstrip('/') or 'index.html'
+              path=root/rel
+              try:
+                  with opener.open(urllib.request.Request(url,headers={'User-Agent':'Personal game preservation (public static resources)'}),timeout=20) as r:
+                      typ=r.headers.get_content_type(); data=r.read(96*1024**2+1)
+                      if len(data)>96*1024**2: raise ValueError('individual file limit')
+                      if not p.path.endswith(('.html','/')) and typ=='text/html': raise ValueError('unexpected HTML response')
+                  if path.exists() and path.read_bytes()!=data:
+                      path=path.with_name(path.name+'.'+hashlib.sha256(url.encode()).hexdigest()[:12])
+                  path.parent.mkdir(parents=True,exist_ok=True); path.write_bytes(data); total+=len(data)
+                  results.append(dict(url=url,file=str(path.relative_to(root)),size=len(data),sha256=hashlib.sha256(data).hexdigest(),type=typ))
+                  if typ=='text/html': Page(url).feed(data.decode('utf-8','replace'))
+                  if typ=='text/html' or p.path.endswith(('.js','.mjs','.css','.json','.webmanifest')):
+                      s=data.decode('utf-8','replace')
+                      for m in re.finditer(r"""["']((?:https://ro-survivors\.com/|/|\.{1,2}/|assets/|build/)[^"'<>\\\s]{1,350}\."""+extensions+r"""(?:\?[^"'<>\\\s]{0,120})?)["']""",s,re.I):
+                          enqueue(m.group(1),url)
+                      for m in re.finditer(r"""url\(\s*['"]?([^'")\s]+)""",s,re.I): enqueue(m.group(1),url)
+                      if p.path.endswith(('.json','.webmanifest')):
+                          def walk(v):
+                              if isinstance(v,dict):
+                                  for k,w in v.items(): walk(k); walk(w)
+                              elif isinstance(v,list):
+                                  for w in v: walk(w)
+                              elif isinstance(v,str) and re.search(r'\.'+extensions+r'$',v,re.I): enqueue(v,url)
+                          try: walk(json.loads(s))
+                          except (ValueError,RecursionError): pass
+                  if re.fullmatch(r'/build/main-[^/]+\.js',p.path):
+                      b=re.search(rb'RO Survivors[^*\n]*?Build\s+([0-9a-f]{7,64})\b',data,re.I)
+                      if b: queue.appendleft(origin+'/assets/manifest.json?v='+b.group(1).decode())
+              except Exception as e:
+                  results.append(dict(url=url,error=type(e).__name__,http_status=getattr(e,'code',None)))
+              if len(seen)%100==0: print('Processed',len(seen),'bytes',total,flush=True)
+              time.sleep(.08)
+          manifest=dict(origin=origin,files=results,remaining=len(queue),attempted=len(seen),bytes=total,scope='Public static resources only; not an offline executable; server state not captured')
+          (root/'preservation-manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2))
+          print('Captured',sum('sha256' in x for x in results),'files;',total,'bytes; pending',len(queue))
+          if not any(re.fullmatch(r'build/main-[^/]+\.js',x.get('file','')) for x in results): sys.exit(1)
+          PY
+      - name: Save capture to private Drive and verify archive
+        if: always()
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/ro-preservation"
+          test -s "$root/preservation-manifest.json"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          printf '%s\n' "$RCLONE_CONFIG_SECRET" > "$tmp/drive.conf"
+          unset RCLONE_CONFIG_SECRET
+          python3 - "$tmp/drive.conf" <<'PY'
+          import configparser,sys
+          c=configparser.ConfigParser(interpolation=None); c.read(sys.argv[1])
+          assert c.sections()==['rocache'] and c['rocache'].get('type')=='drive' and c['rocache'].get('scope')=='drive.file'
+          PY
+          archive="$tmp/RO-Survivors-public-static.tar.gz"
+          tar -czf "$archive" -C "$root" .
+          gzip -t "$archive"
+          (cd "$tmp"; sha256sum RO-Survivors-public-static.tar.gz > SHA256SUMS)
+          remote="rocache:RO-Survivors-Preservation-20261202/$GITHUB_RUN_ID"
+          rclone --config "$tmp/drive.conf" copyto "$archive" "$remote/RO-Survivors-public-static.tar.gz" --retries 3 >"$tmp/log" 2>&1
+          rclone --config "$tmp/drive.conf" copyto "$tmp/SHA256SUMS" "$remote/SHA256SUMS" --retries 3 >>"$tmp/log" 2>&1
+          rclone --config "$tmp/drive.conf" check "$tmp" "$remote" --include 'RO-Survivors-public-static.tar.gz' --include 'SHA256SUMS' --one-way >>"$tmp/log" 2>&1
+          echo "PRIVATE_DRIVE_ARCHIVE_VERIFIED"
