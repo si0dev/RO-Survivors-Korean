@@ -50,6 +50,11 @@ class Contract(unittest.TestCase):
         self.assertEqual(p.chain_terms("Ore Discovery and Discovery +8%",{}),{"Ore Discovery":"광석발견","Discovery":"아이템 희귀도"})
         self.assertFalse(p.quality_checks("Sword Dance and Poison Bomb","검무와 독 폭탄")["terms"])
         self.assertTrue(p.quality_checks("Sword Dance and Poison Bomb","소드 댄스와 포이즌 밤")["terms"])
+    def test_localized_release_date_and_approved_player_name(self):
+        self.assertTrue(p.quality_checks("1.0 — December 1, 2026","1.0 — 2026년 12월 1일")["numbers"])
+        self.assertFalse(p.quality_checks("1.0 — December 1, 2026","1.0 — 2026년 11월 1일")["numbers"])
+        self.assertTrue(p.quality_checks("Ms008's Challenge","Ms008의 도전")["terms"])
+        self.assertFalse(p.quality_checks("Ms008's Challenge","Ms009의 도전")["terms"])
     def test_colab_verifier_disconnect_preserves_completed_rows(self):
         rows=[{"id":str(i),"source":"Damage +2","context":"game","terms":{},"draft":"피해 +2","corrected":"피해량 +2","index_status":"COMPLETED","correction_status":"COMPLETED"} for i in (1,2)]
         with tempfile.TemporaryDirectory() as d:

@@ -2687,5 +2687,8 @@
   "1db98d6b260c1c31069fea96854794842b4a59110342ba2c48865d31004d89bb": {"positions":[5116,null],"reason":"insufficient-context","record":{"sourceHash":"ed12eb20000f3e53945efeb9eca0c664f0ac3382cdf93a8d46b808a990f69a79","ko":"탄환"}},
   "0555ffbfac49d85f2df56b7b44b1dfd57e3aaa573979e5bfff2d841fd4ceb95f": {"positions":[5121,null],"reason":"insufficient-context","record":{"sourceHash":"57104c57fbe0d1c944620f06ca6f5f1e26fc87025ad368e9327743b8975e4d49","ko":"칸"}},
   "755711402ca707914a9f9c851b6841932fc758c4211210d1a9ea327368cebb63": {"positions":[5122,null],"reason":"insufficient-context","record":{"sourceHash":"cd0a3674aabf8538b02b42a1cd613d28c1f3fbc48db745d2b12deb5255711f6c","ko":"클릭하여 제거"}},
-  "0493bd872a7854f0d96b8039fa75ea946968730fe820b0ab3dd84e6e60ca3618": {"positions":[5124,null],"reason":"insufficient-context","record":{"sourceHash":"9f82f7b375f4aa1bd7d50abe0f760c4ca5a8f0208aa68555489c39dd7c7aeeaa","ko":"비용"}}
+  "0493bd872a7854f0d96b8039fa75ea946968730fe820b0ab3dd84e6e60ca3618": {"positions":[5124,null],"reason":"insufficient-context","record":{"sourceHash":"9f82f7b375f4aa1bd7d50abe0f760c4ca5a8f0208aa68555489c39dd7c7aeeaa","ko":"비용"}},
+  "7da44af83257d1fe6de497452f7f3d26fc725bf1e1e36373b3263a303a0d968a": {"positions":[null,3632],"reason":"effect-or-condition","record":{"sourceHash":"9c0937eed27cc5f4f1b9310f898a45ebeccc28124c24d2201821d09209842815","ko":"보스 +{n}마리","placeholders":["{n}"]}},
+  "49ff3fb41512c6da124284754921bcd23cef34234efe8075d86b6ef56142aae8": {"positions":[null,3633],"reason":"insufficient-context","record":{"sourceHash":"9a6c335defb016322a98dc3795855bd4474d1542af5dfb6063710319395bf74c","ko":"Ms008의 도전"}},
+  "09a5e37a8c8ee738da5810f963f85b3a0cd411dc2819956778a16c6398c7708b": {"positions":[null,3635],"reason":"effect-or-condition","record":{"sourceHash":"e3d89f4e6decd972142e51d6c499629f65286f9559b539f0cf42e70c2268c784","ko":"Ms008이 미드가르드의 모든 보스를 한꺼번에 처치하라는 도전을 제안합니다."}}
 }

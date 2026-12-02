@@ -123,7 +123,10 @@ intervention. Intermediate model progress and successful automatic retry
 dispatches do not produce notifications. Notification delivery failure does
 not block translation or deployment. Build notification deduplication uses
 the existing CI cache mechanism. Newly exhausted per-record quality attempts
-produce an intervention notification.
+produce an intervention notification. Only intervention alerts (terminal failure,
+failed automatic publication, and exhausted quality attempts) mention the designated
+administrator by Discord user ID. Ordinary update and success notifications do
+not mention users. The explicit owner-requested webhook test also checks the mention.
 
 Routine history retention and merged-branch cleanup retain their schedules.
 Historical test/retired-history operations remain explicit manual maintenance.

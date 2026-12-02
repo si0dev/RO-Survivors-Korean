@@ -64,6 +64,28 @@ class DiscordNotificationTest(unittest.TestCase):
             self.assertEqual(data["allowed_mentions"], {"parse": []})
             self.assertIn("/actions/runs/123", data["content"])
 
+    def test_only_intervention_and_explicit_test_mention_admin(self):
+        env = {"DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/123/secret",
+               "GITHUB_REPOSITORY": "si0dev/RO-Survivors-Korean", "GITHUB_RUN_ID": "123"}
+        cases = [
+            (["manual-review", "6"], True),
+            (["failure", "gpu-fallback-exhausted"], True),
+            (["failure", "translation-publication"], True),
+            (["publication", "true", "false"], False),
+            (["publication", "false", "false"], False),
+            (["test"], True),
+        ]
+        for args, mention in cases:
+            with self.subTest(args=args), patch.dict(os.environ, env), patch.object(sys, "argv", ["notify", *args]), patch.object(notify.urllib.request, "build_opener") as opener:
+                opener.return_value.open.return_value.__enter__.return_value.status = 200
+                self.assertEqual(notify.main(), 0)
+                data = json.loads(opener.return_value.open.call_args.args[0].data)
+                expected = {"parse": []}
+                if mention:
+                    expected["users"] = [notify.ADMIN_USER_ID]
+                self.assertEqual(data["allowed_mentions"], expected)
+                self.assertEqual(data["content"].startswith(f"<@{notify.ADMIN_USER_ID}>\n"), mention)
+
     def test_network_failure_is_nonfatal(self):
         with patch.dict(os.environ, {"DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/123/secret", "GITHUB_REPOSITORY": "si0dev/RO-Survivors-Korean", "GITHUB_RUN_ID": "123"}), patch.object(notify.urllib.request, "build_opener") as opener:
             opener.return_value.open.side_effect = OSError("secret")
