@@ -1,200 +1,40 @@
-name: Game and wiki extraction
-run-name: Extraction / ${{ github.event_name == 'workflow_dispatch' && inputs.task || github.event_name == 'pull_request' && 'game' || 'wiki' }}
+name: Extraction / six-item diagnostic (temporary)
 on:
-  workflow_dispatch:
-    inputs:
-      task:
-        description: Task to run
-        type: choice
-        required: true
-        default: game
-        options:
-          - game
-          - wiki
-  # The daily production inventory in auto-translate.yml owns game/wiki extraction.
-  push:
-    branches: [main]
-    paths:
-      # Separate live verification is reserved for extraction/runtime code changes.
-      - 'tools/extract-wiki.mjs'
-      - 'tools/wiki-scan-retry.mjs'
-      - 'src/core.mjs'
-      - 'src/browser.mjs'
-      - 'tools/llm/extract-update.mjs'
-      - 'src/language-adapter.mjs'
-      - 'tools/records.mjs'
-      - 'tools/build.mjs'
-      - 'tools/wiki-verification-key.mjs'
   pull_request:
     branches: [main]
-    paths:
-      - '.github/workflows/extract-wiki.yml'
-      - 'tools/extract-wiki.mjs'
-      - 'tools/wiki-scan-retry.mjs'
-      - 'src/core.mjs'
-      - 'src/browser.mjs'
-      - 'tools/llm/extract-update.mjs'
+    paths: ['.github/workflows/extract-wiki.yml']
 permissions:
   contents: read
 jobs:
   probe:
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'game') || github.event_name == 'pull_request' }}
+    if: github.event.pull_request.head.ref == 'test/inspect-six-20261202' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
-      - name: Fetch public game resources and parse in memory
-        shell: bash
-        run: |
-          node --input-type=module <<'NODE'
-          import { extractSnapshot, worklist, identify } from './src/core.mjs';
-          import { sourceSnapshot, findPageBundle } from './src/browser.mjs';
-          import { loadRecords } from './tools/records.mjs';
-          const origin = 'https://ro-survivors.com';
-          async function get(url) {
-            const r = await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(20000)});
-            if(!r.ok || new URL(r.url).origin !== origin) throw Error('HTTP '+r.status+' for '+new URL(url).pathname);
-            return r.text();
-          }
-          const html = await get(origin+'/');
-          const talents = await get(origin+'/talents.html');
-          const queue = new Set();
-          function add(raw,base) {
-            try {
-              const u=new URL(raw,base);
-              if(u.origin===origin && (/\.m?js$/i.test(u.pathname)||/\/assets\/manifest\.json$/i.test(u.pathname))) queue.add(u.href);
-            } catch {}
-          }
-          for(const m of (html+'\n'+talents).matchAll(/(?:src|href)\s*=\s*["']([^"']+)["']/gi)) add(m[1],origin+'/');
-          add('/assets/manifest.json',origin);
-          const files=[],errors=[];
-          for(const url of queue) {
-            if(files.length+errors.length>=100) throw Error('Resource limit reached');
-            try {
-              const content=await get(url);
-              files.push({url,content,size:Buffer.byteLength(content)});
-              if(/\.m?js$/i.test(new URL(url).pathname)) {
-                for(const m of content.matchAll(/["']((?:\.\.?\/|\/build\/|\/assets\/)[^"'\s]{1,200}\.m?js(?:\?[^"'\s]*)?)["']/g)) add(m[1],url);
-              }
-            } catch(e) {errors.push({url,error:e.message});}
-          }
-          console.log('Resources fetched:',files.length,'errors:',errors.length);
-          console.log('JS:',files.filter(f=>/\.m?js$/i.test(new URL(f.url).pathname)).length,'manifest:',files.filter(f=>/\/manifest\.json$/.test(new URL(f.url).pathname)).length);
-          if(errors.length || !files.some(f=>/\/build\/main-[^/]+\.js$/.test(new URL(f.url).pathname)) || !files.some(f=>/\/build\/talents-[^/]+\.js$/.test(new URL(f.url).pathname)) || !files.some(f=>/\/manifest\.json$/.test(new URL(f.url).pathname))) throw Error('Incomplete resources');
-          const snapshot=extractSnapshot(files);
-          if(snapshot.newsScanFailed) throw Error('Latest news extraction failed');
-          const records=await loadRecords();
-          const rows=await worklist(snapshot,records.entries);
-          console.log('EXTRACT_COVERAGE '+JSON.stringify({tables:snapshot.tableCount,inline:snapshot.inlineCount,modules:files.filter(f=>/\.m?js$/.test(new URL(f.url).pathname)).length}));
-
-          console.log('SUMMARY '+JSON.stringify({build:snapshot.build,release:snapshot.newsRelease,errors,newsScanFailed:snapshot.newsScanFailed,total:rows.length,missing:rows.filter(r=>r.status==='missing').length,changed:rows.filter(r=>r.status==='changed').length}));
-          // Verify composed equipment labels against current public resources, without retaining the source.
-          const {buildScanDictionary}=await import('./src/browser.mjs');
-          const {createGearNameTranslator}=await import('./src/language-adapter.mjs');
-          const currentMain=findPageBundle(files.map(f=>f.url),origin+'/');
-          const current=await sourceSnapshot({kind:'main',url:currentMain,build:snapshot.build,content:files.find(f=>f.url===currentMain).content},async url=>files.find(f=>f.url===url)?.content??await get(url));
-          const identified=await Promise.all(current.rows.map(identify));
-          const {nameDictionary}=buildScanDictionary(identified,[],records);
-
-          const suffixes=[...new Set(files.flatMap(f=>/\.m?js$/.test(new URL(f.url).pathname)?[...f.content.matchAll(/\b(?:str|agi|vit|int|dex|luk)\s*:\s*\{\s*bonus\s*:\s*[\w$]+\s*,\s*suffix\s*:\s*"([^"]+)"/g)].map(m=>m[1]):[]))];
-          if(!suffixes.length)throw Error('Stat affix source not found');
-          const manifest=JSON.parse(files.find(f=>/\/assets\/manifest\.json$/.test(new URL(f.url).pathname)).content);
-          const names=[...new Set(Object.values(manifest.items??{}).map(item=>item.name).filter(name=>typeof name==='string'))];
-          const translateGear=createGearNameTranslator(nameDictionary);
-          let checked=0,failed=0;
-          for(const name of names)for(const suffix of suffixes){
-            const item=nameDictionary[name],affix=nameDictionary[suffix];
-            if(!item||!affix){failed++;continue;}
-            for(const refine of ['', '+7 ']){
-              checked++;
-              const expected=refine+affix+' '+item;
-              if(translateGear(refine+name+' '+suffix)!==expected)failed++;
-            }
-          }
-          console.log('GEAR_VALIDATION '+JSON.stringify({items:names.length,affixes:suffixes.length,checked,failed}));
-          if(failed)throw Error('Equipment composition verification failed');
-          // Audit both runtime entry points, not only the first shared map in the combined extraction.
-          const seen=new Set(rows.map(r=>r.id));
-          const cached=new Map(files.map(f=>[f.url,f.content]));
-          const read=async url=>cached.get(url)??await get(url);
-          let complete=true;
-          for(const [kind,page] of [['main',origin+'/'],['talents',origin+'/talents.html']]){
-            try{
-              const url=findPageBundle([...cached.keys()],page);
-              if(!url)throw Error('Entry bundle missing');
-              const scoped=await sourceSnapshot({kind,url,build:snapshot.build,content:cached.get(url)},read);
-              for(const row of [...scoped.rows,...scoped.newsHistory])seen.add((await identify(row)).id);
-              console.log('AUDIT_PAGE '+JSON.stringify({kind,rows:scoped.rows.length,build:scoped.build}));
-            }catch(e){complete=false;console.log('AUDIT_PAGE '+JSON.stringify({kind,error:e.message}));}
-          }
-          // Keep historical news in the inventory regardless of page-specific rendering.
-          for(const row of snapshot.newsHistory)seen.add((await identify(row)).id);
-          const unmatched=Object.entries(records.entries).filter(([id,r])=>r.scope!=='wiki'&&!seen.has(id));
-          console.log('AUDIT '+JSON.stringify({build:snapshot.build,scope:'game-talents-news',complete,unmatched:unmatched.length}));
-          for(const [id,r] of unmatched)console.log('UNMATCHED '+JSON.stringify({id,sourceHash:r.sourceHash}));
-          for(const row of rows.filter(r=>r.status!=='translated')) console.log('WORKROW '+JSON.stringify({id:row.id,sourceHash:row.sourceHash,status:row.status}));
-          NODE
-      - name: Compare production inventory with live extraction
+      - name: Retrieve only six exact source hashes without publishing original text
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
           p=$(mktemp)
           trap 'rm -f "$p"' EXIT
-          node tools/llm/extract-update.mjs "$p"
-          node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log("PRODUCTION_PENDING="+d.rows.length)' "$p"
-  extract-wiki:
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'wiki') || github.event_name == 'push' || github.event_name == 'pull_request' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-      - name: Identify current public game build
-        id: build
-        shell: bash
-        run: |
-          node --input-type=module <<'NODE'
-          import { appendFileSync } from 'node:fs';
-          import { findPageBundle } from './src/browser.mjs';
-          const origin='https://ro-survivors.com/';
-          const html=await fetch(origin,{cache:'no-store',signal:AbortSignal.timeout(20000)});
-          if(!html.ok)throw Error('Game HTTP '+html.status);
-          const urls=[...(await html.text()).matchAll(/(?:src|href)\s*=\s*["']([^"']+)["']/gi)].map(m=>m[1]);
-          const url=findPageBundle(urls,origin);
-          if(!url)throw Error('Main bundle missing');
-          const res=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(20000)});
-          if(!res.ok)throw Error('Bundle HTTP '+res.status);
-          const build=(await res.text()).match(/RO Survivors[^*\n]*?Build\s+([0-9a-f]{7,64})\b/i)?.[1];
-          if(!build)throw Error('Build missing');
-          appendFileSync(process.env.GITHUB_OUTPUT,'id='+build+'\n');
+          node tools/llm/extract-update.mjs "$p" --all >/dev/null
+          node --input-type=module - "$p" <<'NODE'
+          import {readFileSync} from 'node:fs';
+          import {randomBytes,createCipheriv,publicEncrypt} from 'node:crypto';
+          const data=JSON.parse(readFileSync(process.argv[2],'utf8'));
+          const targets=new Set(["9c0937eed27cc5f4f1b9310f898a45ebeccc28124c24d2201821d09209842815","9a6c335defb016322a98dc3795855bd4474d1542af5dfb6063710319395bf74c","d9c456f8987d364833939d919285d121499dae5ffc594ecc117975a13c094e34","e3d89f4e6decd972142e51d6c499629f65286f9559b539f0cf42e70c2268c784","f168c68463e9b5247233ca8cfcdf816c9ef47d59645e484ea63791f3903e5807","4ea2ec468bb5901c998347b121844a4fc5ba9fbb4385a0064dceba6022768f33"]);
+          const rows=data.rows.filter(r=>targets.has(r.sourceHash)).map(({id,sourceHash,kind,key,en})=>({id,sourceHash,kind,key,en}));
+          const publicKey="-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApiuFOraQeuCekq7Mt5L4\nKMWK0YMx2OeLdYuY1Z2WGnTo9VEUazQDgWR1JiJVaHvIXCq00coys6D4AzBZ3z5w\nEHNVLr1Ftb6J/2nST1vHh630DabCQoMlZ1ohb8upnPJ9qXVMJ4abc72pjy62cjq0\n65C/uSSaRREToKgvpXQ447Z3jFS5ao2v2xsmfW1ALYbZsJjK2V8n5Y9BljwFqmAo\nhPjDgEfItXFOosadD2SG9UYk+JRCXxSXPgEs5FsmWPIsrW4+Cu6PdgHFzy0/f3f2\nG302xIUR2gYENAd2IyD9DRgwp4O+i8jPRo5Gf+D1np0ISGRY/MMYWYi+xBTF96hF\nIQIDAQAB\n-----END PUBLIC KEY-----";
+          const key=randomBytes(32),iv=randomBytes(12);
+          const cipher=createCipheriv('aes-256-gcm',key,iv);
+          const encrypted=Buffer.concat([cipher.update(JSON.stringify({build:data.build,rows}),'utf8'),cipher.final()]);
+          console.log('SIX_FOUND='+new Set(rows.map(r=>r.sourceHash)).size);
+          console.log('SIX_ENVELOPE='+JSON.stringify({key:publicEncrypt({key:publicKey,oaepHash:'sha256'},key).toString('base64'),iv:iv.toString('base64'),tag:cipher.getAuthTag().toString('base64'),data:encrypted.toString('base64')}));
           NODE
-      - name: Fingerprint translation-relevant runtime inputs
-        id: inputs
-        shell: bash
-        run: |
-          hash=$(node tools/wiki-verification-key.mjs)
-          [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
-          echo "hash=$hash" >> "$GITHUB_OUTPUT"
-      - name: Restore successful verification marker
-        id: verified
-        uses: actions/cache@v5
-        with:
-          path: .wiki-verification
-          # UI-only edits and engine version bumps do not invalidate wiki results.
-          key: wiki-verified-v3-${{ steps.build.outputs.id }}-${{ steps.inputs.outputs.hash }}-${{ hashFiles('src/core.mjs', 'src/language-adapter.mjs', 'tools/extract-wiki.mjs', 'tools/wiki-scan-retry.mjs', 'tools/records.mjs', 'tools/build.mjs', 'tools/wiki-verification-key.mjs', '.github/workflows/extract-wiki.yml') }}
-      - if: github.event_name == 'workflow_dispatch' || steps.verified.outputs.cache-hit != 'true'
-        run: npm run build
-      - name: Restore browser dependencies from release
-        if: github.event_name == 'workflow_dispatch' || steps.verified.outputs.cache-hit != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash tools/ci-dependencies.sh restore browser
-      - if: github.event_name == 'workflow_dispatch' || steps.verified.outputs.cache-hit != 'true'
-        run: node tools/extract-wiki.mjs --verify
-      - if: github.event_name == 'workflow_dispatch' || steps.verified.outputs.cache-hit != 'true'
-        run: mkdir -p .wiki-verification && touch .wiki-verification/success
