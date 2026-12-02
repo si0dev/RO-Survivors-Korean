@@ -12,8 +12,7 @@ jobs:
     timeout-minutes: 70
     env:
       SOURCE_RUN: '46822445173'
-      REPORT_DIR: ${{ runner.temp }}/ro-offline-report
-    steps:
+      steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -23,6 +22,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          REPORT_DIR="$RUNNER_TEMP/ro-offline-report"
+          echo "REPORT_DIR=$REPORT_DIR" >> "$GITHUB_ENV"
           mkdir -p "$REPORT_DIR"
           for i in $(seq 1 90); do
             if data=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" 2>/dev/null); then
@@ -186,7 +187,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import os,json,pathlib,runpy
-          p=pathlib.Path(os.environ['REPORT_DIR'])
+          p=pathlib.Path(os.environ.get('REPORT_DIR',os.environ['RUNNER_TEMP']+'/ro-offline-report'))
           def read(name):
               try:return json.loads((p/name).read_text())
               except (OSError,ValueError):return {}
