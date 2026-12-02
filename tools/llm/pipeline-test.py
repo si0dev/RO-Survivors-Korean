@@ -128,6 +128,8 @@ class Contract(unittest.TestCase):
                 self.calls+=1
                 if self.calls==1:return {"status":"ok","outputs":[{"output_type":"stream","name":"stdout","text":"RO_CHECKPOINT="+json.dumps(report)}]}
                 if failure=="transport":raise ConnectionError("test disconnect")
+                if failure=="unexpected":raise RuntimeError("UNCLASSIFIED_KERNEL_ERROR")
+                if failure=="malformed":return None
                 return {"status":"error","outputs":[{"output_type":"error","ename":"AssertionError","evalue":"MODEL_HASH_MISMATCH"}]}
         modules["jupyter_kernel_client"]=types.SimpleNamespace(KernelClient=Kernel)
         handlers={s:signal.getsignal(s) for s in (signal.SIGINT,signal.SIGTERM)}
@@ -140,6 +142,12 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     worker.execute({"jupyterUrl":"https://example.invalid"},"pass",assets,rows,"123")
                 self.assertFalse((pathlib.Path(d)/"verified.json").exists())
+                for failure in ("unexpected","malformed"):
+                    with self.subTest(failure=failure):
+                        with self.assertRaises((RuntimeError,AttributeError)):
+                            worker.execute({"jupyterUrl":"https://example.invalid"},"pass",assets,rows,"123")
+                        self.assertFalse((pathlib.Path(d)/"verified.json").exists())
+                        self.assertFalse((pathlib.Path(d)/"notification-counts.json").exists())
         finally:
             for sig,handler in handlers.items():signal.signal(sig,handler)
 if __name__=="__main__":unittest.main()
