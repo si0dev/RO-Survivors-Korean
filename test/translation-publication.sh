@@ -356,3 +356,146 @@ done
   test "$(cat src/fixture.mjs)" = engine
   echo "CURRENT_MANAGEMENT_REFRESH_PASS"
 )
+
+
+# End-to-end acceptance: real planning, catalog, validation, build, finalization
+# and deployment. Stub only the external game, Drive and GitHub interfaces.
+(
+  box="$tmp/integrated"
+  mkdir -p "$box/bin" "$box/runner" "$box/update" "$box/llm" "$box/source" "$box/released"
+  git init -q --bare --initial-branch=main "$box/origin"
+  git clone -q "$box/origin" "$box/work"
+  cd "$box/work"
+  git config user.name test
+  git config user.email test@example.invalid
+  cp -R "$root/src" "$root/tools" .
+  mkdir -p translations
+  printf 'dist/\n' > .gitignore
+  printf '{"version":"0.4.32","type":"module","scripts":{"build":"node tools/build.mjs","test":"node --check dist/ro-ko.user.js"}}\n' > package.json
+  export GITHUB_REPOSITORY=si0dev/RO-Survivors-Korean GITHUB_RUN_ID=9 RUNNER_TEMP="$box/runner" GITHUB_OUTPUT="$box/output" UPDATE_DIR="$box/update" LLM_DIR="$box/llm" TEST_FIXTURE="$box/source" TEST_RELEASE="$box/released" TEST_LOG="$box/log"
+  export PATH="$box/bin:$PATH"
+  node --input-type=module <<'JS'
+import assert from 'node:assert/strict';
+import {writeFileSync as write} from 'node:fs';
+import {identify} from './src/core.mjs';
+import {buildCatalog,mergeRecords} from './tools/records.mjs';
+import {preparePublication} from './tools/publish-data.mjs';
+import {plan} from './tools/llm/update.mjs';
+const rows=await Promise.all(['Settings','Damage +2','Damage +3','Damage +4','Damage +5'].map((en,i)=>identify({kind:'ui',key:'fixture-'+i,en})));
+const [existing,verified,manual,missing,stale]=rows;
+const changed=await identify({...stale,en:'Damage +6'});
+const record=(row,ko)=>({sourceHash:row.sourceHash,ko,placeholders:[]});
+const pack=entries=>({schema:1,version:'0.4.0',gameBuild:'fixture',entries});
+const base=pack({[existing.id]:record(existing,'설정')}),extra=pack({});
+const decisions={[existing.id]:{type:'fixed',reason:'stable-label'}};
+const {catalog,files,common}=buildCatalog(base,extra,decisions);
+for(const [name,data] of Object.entries({catalog,common,...files}))write('translations/'+name+'.json',JSON.stringify(data));
+const release=await preparePublication(mergeRecords(base,extra));
+write(process.env.TEST_RELEASE+'/ko.json',release.raw);
+write(process.env.TEST_RELEASE+'/manifest.json',JSON.stringify(release.manifest));
+const wiki={build:'fixture',rows:[]},game={build:'fixture',rows};
+const p=await plan(game,wiki,mergeRecords(base,extra).entries,decisions,{attempt:'9',publishedEntries:JSON.parse(release.raw).entries});
+assert.equal(p.pending.length,4);
+write(process.env.UPDATE_DIR+'/plan.json',JSON.stringify(p));
+const result=p.pending.filter(x=>x.source!=='Damage +4').map(x=>({id:x.id,ko:x.source.replace('Damage','피해'),status:'MODEL_VERIFIED'}));
+write(process.env.LLM_DIR+'/verified.json',JSON.stringify(result));
+write(process.env.TEST_FIXTURE+'/game.json',JSON.stringify({...game,rows:[existing,verified,manual,missing,changed]}));
+write(process.env.TEST_FIXTURE+'/wiki.json',JSON.stringify(wiki));
+write(process.env.TEST_FIXTURE+'/expected.json',JSON.stringify({existing,verified,manual,missing,stale,changed}));
+JS
+  cat > tools/llm/extract-update.mjs <<'JS'
+import {copyFileSync,readFileSync} from 'node:fs';
+const file=process.env.TEST_FIXTURE+'/game.json';
+if(process.argv[2]==='--build-only')console.log(JSON.parse(readFileSync(file,'utf8')).build);
+else copyFileSync(file,process.argv[2]);
+JS
+  cat > tools/extract-wiki.mjs <<'JS'
+import {copyFileSync} from 'node:fs';
+const i=process.argv.indexOf('--output');
+if(i!==-1)copyFileSync(process.env.TEST_FIXTURE+'/wiki.json',process.argv[i+1]);
+JS
+  printf 'test "$1" = state-count && echo 0\n' > tools/llm/drive-transfer.sh
+  cat > "$box/bin/gh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1 $2" in
+  "pr list") echo 0 ;;
+  "auth setup-git") exit 0 ;;
+  "workflow run") printf '%s\n' "$*" >> "$TEST_LOG" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$box/bin/gh"
+  git add . && git commit -qm baseline && git push -q origin main
+  git switch -qc translation-data
+  cp "$TEST_RELEASE/"{ko.json,manifest.json} .
+  printf 'unchanged installed engine\n' > ro-ko.user.js
+  printf 'unchanged installed metadata\n' > ro-ko.meta.js
+  git add ko.json manifest.json ro-ko.user.js ro-ko.meta.js && git commit -qm release && git push -q origin translation-data
+  git switch -q main
+  # A human finishes the overlapping item after the model plan was prepared.
+  node --input-type=module <<'JS'
+import {readFileSync} from 'node:fs';
+import {loadCatalog,saveParts} from './tools/records.mjs';
+const {manual}=JSON.parse(readFileSync(process.env.TEST_FIXTURE+'/expected.json'));
+const {base,extra}=await loadCatalog();
+extra.entries[manual.id]={sourceHash:manual.sourceHash,ko:'피해량 +3',placeholders:[]};
+extra.version='0.4.1';
+await saveParts(base,extra,[manual]);
+JS
+  git add translations/ && git commit -qm manual && git push -q origin main
+  manual_sha=$(git rev-parse HEAD)
+  : > "$GITHUB_OUTPUT"; : > "$TEST_LOG"
+  bash "$root/tools/llm/finalize-update.sh"
+  export GITHUB_SHA=$(git rev-parse HEAD)
+  test "$(git rev-parse HEAD^)" = "$manual_sha"
+  test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+  git diff --name-only "$manual_sha" "$GITHUB_SHA" | grep -q '^translations/'
+  if git diff --name-only "$manual_sha" "$GITHUB_SHA" | grep -v '^translations/'; then exit 1; fi
+  grep -Fq "translation_commit=$GITHUB_SHA" "$TEST_LOG"
+  grep -Fq 'translation_partial=true' "$TEST_LOG"
+  node --input-type=module <<'JS'
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const read=file=>JSON.parse(readFileSync(file,'utf8'));
+const {existing,verified,manual,missing,stale}=read(process.env.TEST_FIXTURE+'/expected.json');
+const summary=read(process.env.UPDATE_DIR+'/summary.json');
+assert.equal(summary.candidates,1);
+assert.ok(summary.skipped.some(r=>r.id===manual.id&&r.reason==='TRANSLATION_ADDED'));
+assert.ok(summary.skipped.some(r=>r.id===stale.id&&r.reason==='SOURCE_CHANGED'));
+assert.ok(summary.unresolved.some(r=>r.id===missing.id&&r.reason==='MODEL_INCOMPLETE'));
+const {entries}=read('dist/ko.json');
+assert.equal(entries[existing.id].ko,'설정');
+assert.equal(entries[verified.id].ko,'피해 +2');
+assert.equal(entries[manual.id].ko,'피해량 +3');
+assert.equal(entries[missing.id],undefined);
+assert.equal(entries[stale.id],undefined);
+JS
+  export TRANSLATION_COMMIT="$GITHUB_SHA"
+  bash "$tmp/deploy.sh"
+  test "$(git show HEAD:ro-ko.user.js)" = 'unchanged installed engine'
+  test "$(git show HEAD:ro-ko.meta.js)" = 'unchanged installed metadata'
+  git show HEAD:ko.json > "$TEST_RELEASE/actual.json"
+  git show HEAD:manifest.json > "$TEST_RELEASE/actual-manifest.json"
+  git switch -q --detach "$GITHUB_SHA"
+  node --input-type=module <<'JS'
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {validatePublication} from './tools/publish-data.mjs';
+import {loadCatalog,mergeRecords} from './tools/records.mjs';
+import {plan} from './tools/llm/update.mjs';
+const read=p=>JSON.parse(readFileSync(p,'utf8'));
+const release=await validatePublication({raw:readFileSync(process.env.TEST_RELEASE+'/actual.json','utf8'),manifest:read(process.env.TEST_RELEASE+'/actual-manifest.json')});
+const {existing,verified,manual,missing,stale}=read(process.env.TEST_FIXTURE+'/expected.json');
+assert.equal(release.entries[existing.id].ko,'설정');
+assert.equal(release.entries[verified.id].ko,'피해 +2');
+assert.equal(release.entries[verified.id].sourceHash,verified.sourceHash);
+assert.equal(release.entries[manual.id].ko,'피해량 +3');
+assert.equal(release.entries[missing.id],undefined);
+assert.equal(release.entries[stale.id],undefined);
+const {base,extra,decisions}=await loadCatalog();
+const next=await plan(read(process.env.TEST_FIXTURE+'/game.json'),read(process.env.TEST_FIXTURE+'/wiki.json'),mergeRecords(base,extra).entries,decisions,{publishedEntries:release.entries});
+assert.deepEqual(next.pending.map(x=>x.source),['Damage +4','Damage +6']);
+JS
+  echo "END_TO_END_PARTIAL_PUBLICATION_PASS"
+)

@@ -67,8 +67,14 @@ jobs:
       - name: Detect atomically verified results
         id: probe
         if: ${{ !cancelled() && steps.translate.outcome != 'skipped' }}
+        env:
+          TRANSLATE: ${{ steps.translate.outcome }}
         run: |
           set -euo pipefail
+          if [[ "$TRANSLATE" != success ]]; then
+            echo "::error::Unclassified worker failure; results are not authorized for transfer."
+            exit 1
+          fi
           if [[ -s "$RO_KAGGLE_LLM_DIR/verified.json" ]]; then
             remaining=$(node tools/llm/update-transfer.mjs remaining "$RUNNER_TEMP/ro-update" "$RO_KAGGLE_LLM_DIR")
             echo "remaining=$remaining" >> "$GITHUB_OUTPUT"

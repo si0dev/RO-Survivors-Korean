@@ -158,17 +158,17 @@ def smoke_interrupt():
 def execute(response,code,expected,rows,run_id):
     from jupyter_kernel_client import KernelClient
     from websocket import WebSocketConnectionClosedException,WebSocketTimeoutException
+    output_path=pathlib.Path(os.environ["RO_KAGGLE_LLM_DIR"])/"verified.json"
+    def invalidate():
+        output_path.unlink(missing_ok=True)
+        (output_path.parent/"notification-counts.json").unlink(missing_ok=True)
+    invalidate()
     base,token=endpoint(response)
     k=KernelClient(server_url=base,token=token)
     try:
         k.start(name="python3");log("JUPYTER_CONNECTED",True)
         deadline=time.monotonic()+3600
         previous=[]
-        output_path=pathlib.Path(os.environ["RO_KAGGLE_LLM_DIR"])/"verified.json"
-        output_path.unlink(missing_ok=True)
-        def invalidate():
-            output_path.unlink(missing_ok=True)
-            (output_path.parent/"notification-counts.json").unlink(missing_ok=True)
         checkpoint="print('RO_CHECKPOINT='+json.dumps(next(RO_CHECKPOINTS),ensure_ascii=False),flush=True)"
         command=code+"\nRO_CHECKPOINTS=run_translation_benchmark()\n"+checkpoint
         for _ in range(len(rows)):
@@ -202,6 +202,11 @@ def execute(response,code,expected,rows,run_id):
             if report["complete"]:return
             command=checkpoint
         raise RuntimeError("CHECKPOINT_LIMIT")
+    except Exception:
+        # A recognized transport interruption returns above after validating
+        # a checkpoint. Other exceptions must not leave an importable result.
+        invalidate()
+        raise
     finally:
         try:k.stop(shutdown_kernel=True)
         except Exception:pass
