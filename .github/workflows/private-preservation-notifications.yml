@@ -1,0 +1,83 @@
+name: One-time preservation completion notifications
+on:
+  push:
+    branches: [temporary/game-preservation-20261202]
+    paths: [.github/workflows/private-preservation-notifications.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  notify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Wait for original capture completion
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 90); do
+            if data=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46822445173" 2>/dev/null); then
+              jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name == $repo and .head_branch == "temporary/game-preservation-20261202" and .head_sha == "8935d52556887ca7d2ae121352160de9c581e916"' <<<"$data" >/dev/null
+              if [[ "$(jq -r .status <<<"$data")" == completed ]]; then
+                jq '{id,status,conclusion,html_url}' <<<"$data" > "$RUNNER_TEMP/preservation-source-status.json"
+                exit 0
+              fi
+            fi
+            sleep 30
+          done
+          exit 1
+      - name: Notify Discord of original capture completion
+        if: always()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          python3 - <<'PY'
+          import os,json,pathlib,runpy
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'preservation-source-status.json'
+          r=json.loads(p.read_text()) if p.is_file() else {}
+          status=r.get('conclusion','미확인')
+          title='게임 원본 파일 추출 및 보관 완료' if status=='success' else '게임 원본 파일 추출 — '+('종료 (실패 또는 취소)' if status!='미확인' else '종료 확인 실패')
+          detail=f"원본 추출 CI 결과: {status}\n[원본 추출 CI](https://github.com/si0dev/RO-Survivors-Korean/actions/runs/46822445173)\n후속 오프라인 분석은 별도 실행되며 완료 시 다시 알립니다."
+          if status=='success':detail+='\n비공개 Google Drive 압축본 및 해시 검증 단계 성공.'
+          if not runpy.run_path('tools/llm/discord-notify.py')['send'](title,detail,mention_admin=True):raise SystemExit(1)
+          PY
+      - name: Check follow-up completion and avoid duplicate notification
+        id: followup
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 150); do
+            if data=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46823686503" 2>/dev/null); then
+              jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name == $repo and .head_branch == "temporary/game-preservation-20261202" and .head_sha == "01394ba8faa88602c89ea3c3959395fb884ea906"' <<<"$data" >/dev/null
+              if [[ "$(jq -r .status <<<"$data")" == completed ]]; then
+                jq '{id,status,conclusion,html_url}' <<<"$data" > "$RUNNER_TEMP/preservation-followup-status.json"
+                jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46823686503/jobs")
+                if jq -e 'any(.jobs[]?.steps[]?; .name == "Notify Discord of final result" and .conclusion == "success")' <<<"$jobs" >/dev/null; then
+                  echo 'delivered=true' >> "$GITHUB_OUTPUT"
+                else
+                  echo 'delivered=false' >> "$GITHUB_OUTPUT"
+                fi
+                exit 0
+              fi
+            fi
+            sleep 30
+          done
+          exit 1
+      - name: Send follow-up fallback notification only if needed
+        if: always() && steps.followup.outcome == 'success' && steps.followup.outputs.delivered == 'false'
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          python3 - <<'PY'
+          import os,json,pathlib,runpy
+          r=json.loads((pathlib.Path(os.environ['RUNNER_TEMP'])/'preservation-followup-status.json').read_text())
+          detail=f"후속 분석 CI 종료: {r['conclusion']}\n기존 완료 알림 단계가 성공하지 않아 대체 알림을 전송합니다.\n[후속 분석 CI](https://github.com/si0dev/RO-Survivors-Korean/actions/runs/46823686503)"
+          if not runpy.run_path('tools/llm/discord-notify.py')['send']('게임 보존 후속 분석 종료',detail,mention_admin=True):raise SystemExit(1)
+          PY
