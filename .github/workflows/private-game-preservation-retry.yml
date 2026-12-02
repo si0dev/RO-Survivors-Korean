@@ -1,0 +1,316 @@
+name: Trace failed preservation files and reclassify
+on:
+  push:
+    branches: [temporary/game-preservation-20261202]
+    paths: [.github/workflows/private-game-preservation-retry.yml]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Restore private Drive dependency
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore rclone
+      - name: Restore verified original archive
+        id: restore
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$RCLONE_CONFIG_SECRET" > "$RUNNER_TEMP/preservation-drive.conf"
+          unset RCLONE_CONFIG_SECRET
+          python3 - "$RUNNER_TEMP/preservation-drive.conf" <<'PY'
+          import configparser,sys
+          c=configparser.ConfigParser(interpolation=None); c.read(sys.argv[1])
+          assert c.sections()==['rocache'] and c['rocache'].get('type')=='drive' and c['rocache'].get('scope')=='drive.file'
+          PY
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          remote="rocache:RO-Survivors-Preservation-20261202/46826495563/original"
+          rclone --config "$RUNNER_TEMP/preservation-drive.conf" copyto "$remote/RO-Survivors-original-public-files.tar.gz" "$tmp/RO-Survivors-original-public-files.tar.gz" >"$tmp/log" 2>&1
+          rclone --config "$RUNNER_TEMP/preservation-drive.conf" copyto "$remote/SHA256SUMS" "$tmp/SHA256SUMS" >>"$tmp/log" 2>&1
+          (cd "$tmp"; sha256sum -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/ro-preservation"
+          python3 - "$tmp/RO-Survivors-original-public-files.tar.gz" "$RUNNER_TEMP/ro-preservation" <<'PY'
+          import sys,tarfile,pathlib
+          with tarfile.open(sys.argv[1],'r:gz') as a:
+              for m in a.getmembers():
+                  if not (m.isfile() or m.isdir()) or m.name.startswith('/') or '..' in pathlib.PurePosixPath(m.name).parts: raise ValueError('unsafe archive member')
+              a.extractall(sys.argv[2],filter='data')
+          PY
+      - name: Trace and retry original failed public resource addresses
+        id: capture
+        run: |
+          python3 - "$RUNNER_TEMP/ro-preservation" <<'PY'
+          import sys,pathlib,urllib.request,urllib.parse,urllib.error,re,json,hashlib,time,collections,email.utils,datetime,tempfile,os
+          root=pathlib.Path(sys.argv[1]).resolve()
+          origin='https://ro-survivors.com'
+          manifest=root/'preservation-manifest.json'
+          old=json.loads(manifest.read_text())
+          rows={r['url']:r for r in old['files']}
+          failures=[r for r in old['files'] if 'sha256' not in r]
+          if len(failures)!=259: raise RuntimeError('Unexpected source failure count')
+          failed_urls={r['url'] for r in failures}
+          paths=collections.defaultdict(list)
+          for r in rows.values():
+              if 'sha256' in r: paths[urllib.parse.urlsplit(r['url']).path].append(r)
+          print('RETRY_INITIAL',json.dumps({'failures':len(failures),'prior_status':dict(collections.Counter(str(r.get('http_status')) for r in failures))}),flush=True)
+          extensions=r'(?:m?js|css|json|webmanifest|png|jpe?g|webp|gif|svg|ico|avif|woff2?|ttf|otf|mp3|ogg|wav|m4a|flac|aac|opus|bin|atlas|wasm|spr|act|bmp|webm|mp4|txt|dat|xml|glb|gltf|ktx2?|dds|tga|zip|gz|br|map)'
+          prefixes=('assets/','build/','static/','fonts/','images/','audio/','sprites/')
+          def valid(url):
+              u=urllib.parse.urlsplit(url); d=urllib.parse.unquote(u.path)
+              return u.scheme=='https' and u.netloc=='ro-survivors.com' and not u.fragment and '..' not in d.split('/') and '\\' not in d and '\x00' not in d and (u.path.startswith(tuple('/'+x for x in prefixes)) or re.fullmatch(r'/[^/]+\.(?:html|'+extensions+r')',u.path,re.I)) and bool(re.search(r'\.(?:html|'+extensions+r')$',u.path,re.I))
+          def canonical(url):
+              u=urllib.parse.urlsplit(url)
+              return urllib.parse.urlunsplit((u.scheme,u.netloc,u.path,u.query,''))
+          evidence=collections.defaultdict(list)
+          def ref(raw,base,source):
+              if not isinstance(raw,str) or len(raw)>1000 or not raw.startswith(prefixes):return
+              wrong=canonical(urllib.parse.urljoin(base,raw)); corrected=canonical(urllib.parse.urljoin(origin+'/',raw))
+              if wrong in failed_urls and wrong!=corrected and valid(corrected):
+                  e={'candidate':corrected,'source_file':source,'literal':raw,'reason':'root-prefixed literal previously resolved relative to containing file'}
+                  if e not in evidence[wrong]:evidence[wrong].append(e)
+          # Reconstruct the specific relative-path mistakes from actual archived references.
+          for r in list(rows.values()):
+              if 'sha256' not in r:continue
+              url=r['url']; p=urllib.parse.urlsplit(url)
+              if not p.path.endswith(('.json','.webmanifest','.js','.mjs','.css','.xml','.html','/')):continue
+              local=(root/r['file']).resolve()
+              if not local.is_relative_to(root) or not local.is_file():raise RuntimeError('Missing original source')
+              content=local.read_text(errors='replace')
+              for m in re.finditer(r"""["']((?:assets/|build/|static/|fonts/|images/|audio/|sprites/)[^"'<>\\\s]{1,350}\."""+extensions+r"""(?:\?[^"'<>\\\s]{0,120})?)["']""",content,re.I):ref(m.group(1),url,r['file'])
+              if p.path.endswith(('.json','.webmanifest')):
+                  def walk(v):
+                      if isinstance(v,dict):
+                          for k,w in v.items():walk(k);walk(w)
+                      elif isinstance(v,list):
+                          for w in v:walk(w)
+                      elif isinstance(v,str):ref(v,url,r['file'])
+                  try:walk(json.loads(content))
+                  except (ValueError,RecursionError):pass
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  if not valid(newurl):raise ValueError('redirect outside public resource scope')
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          opener=urllib.request.build_opener(Redirect())
+          blocked_until=0
+          def delay_header(headers):
+              value=headers.get('Retry-After')
+              if not value:return 0
+              try:return max(0,int(value))
+              except ValueError:
+                  try:return max(0,(email.utils.parsedate_to_datetime(value)-datetime.datetime.now(datetime.timezone.utc)).total_seconds())
+                  except (ValueError,TypeError):return 0
+          def fetch(url):
+              global blocked_until
+              if not valid(url):return {'url':url,'error':'outside_public_scope','http_status':None}
+              prior=rows.get(url,{})
+              if prior.get('http_status') in (401,403):return {**prior,'retry':'not retried: access denied'}
+              for attempt in range(1,5):
+                  wait=max(0,blocked_until-time.monotonic())
+                  if wait>300:return {'url':url,'error':'server_requested_long_backoff','http_status':429}
+                  if wait:time.sleep(wait)
+                  tmp=None
+                  try:
+                      req=urllib.request.Request(url,headers={'User-Agent':'Personal game preservation (public static resources)'})
+                      with opener.open(req,timeout=25) as response:
+                          typ=response.headers.get_content_type()
+                          if not urllib.parse.urlsplit(url).path.endswith(('.html','/')) and typ=='text/html':raise ValueError('unexpected HTML response')
+                          with tempfile.NamedTemporaryFile(dir=root,delete=False) as f:
+                              tmp=pathlib.Path(f.name); h=hashlib.sha256(); size=0
+                              for chunk in iter(lambda:response.read(1024*1024),b''):
+                                  f.write(chunk);h.update(chunk);size+=len(chunk)
+                          expected=response.headers.get('Content-Length')
+                          if expected and int(expected)!=size:raise OSError('incomplete response')
+                      sha=h.hexdigest()
+                      path=(root/(urllib.parse.urlsplit(url).path.lstrip('/') or 'index.html')).resolve()
+                      if not path.is_relative_to(root):raise ValueError('invalid path')
+                      def digest(p):
+                          h=hashlib.sha256()
+                          with p.open('rb') as f:
+                              for chunk in iter(lambda:f.read(1024*1024),b''):h.update(chunk)
+                          return h.hexdigest()
+                      if path.exists() and digest(path)!=sha:path=path.with_name(path.name+'.'+hashlib.sha256(url.encode()).hexdigest()[:12])
+                      path.parent.mkdir(parents=True,exist_ok=True)
+                      if path.exists():
+                          if digest(path)!=sha:raise ValueError('path collision')
+                          tmp.unlink()
+                      else:tmp.replace(path)
+                      return {'url':url,'file':str(path.relative_to(root)),'sha256':sha,'size':size,'type':typ}
+                  except Exception as e:
+                      if tmp:tmp.unlink(missing_ok=True)
+                      code=getattr(e,'code',None)
+                      if code in (429,503):
+                          delay=max(10,delay_header(e.headers),2**attempt)
+                          blocked_until=max(blocked_until,time.monotonic()+delay)
+                      if attempt==4 or code in (400,401,403,404,410) or isinstance(e,ValueError):
+                          return {'url':url,'error':type(e).__name__,'http_status':code,'attempts':attempt}
+                      time.sleep(min(15,2**attempt))
+              raise AssertionError('retry loop')
+          traces=[]; counts=collections.Counter(); attempted_candidates={}
+          def save():
+              old['files']=list(rows.values())
+              old['bytes']=sum(r['size'] for r in rows.values() if 'sha256' in r)
+              old['remaining']=len(failures)-len(traces)
+              old['attempted']=len(rows)
+              old['retry_summary']=dict(counts)
+              old['retry_source_run']='46826495563'
+              temp=manifest.with_suffix('.tmp')
+              temp.write_text(json.dumps(old,ensure_ascii=False,indent=2));temp.replace(manifest)
+              (root/'retry-trace.json').write_text(json.dumps({'summary':dict(counts),'entries':traces},ensure_ascii=False,indent=2))
+          for n,prior in enumerate(failures,1):
+              u=prior['url']; result=fetch(u); rows[u]=result
+              trace={'original':prior,'retry':result,'reference_evidence':evidence[u]}
+              if 'sha256' in result:
+                  outcome='directly_recovered'
+              else:
+                  alt=[]
+                  # Only try alternatives grounded in a captured source literal.
+                  # Previously denied URLs are never retried through alternative paths.
+                  if result.get('http_status') not in (401,403,429):
+                      for candidate in sorted({e['candidate'] for e in evidence[u]}):
+                          if candidate in rows and 'sha256' in rows[candidate]:r=rows[candidate]
+                          elif candidate in attempted_candidates:r=attempted_candidates[candidate]
+                          else:
+                              r=fetch(candidate);attempted_candidates[candidate]=r
+                              if 'sha256' in r:rows[candidate]=r
+                          alt.append(r)
+                  trace['alternate_results']=alt
+                  same_path=paths.get(urllib.parse.urlsplit(u).path,[])
+                  if same_path:trace['same_path_already_archived']=[{'url':x['url'],'file':x['file'],'sha256':x['sha256']} for x in same_path]
+                  if any('sha256' in r for r in alt):outcome='reference_supported_alternate_available'
+                  elif same_path:outcome='same_path_other_url_available_unverified_equivalence'
+                  elif result.get('http_status') in (401,403):outcome='access_denied'
+                  else:outcome='unresolved'
+              trace['outcome']=outcome;traces.append(trace);counts[outcome]+=1
+              if n%25==0:save();print('RETRY_PROGRESS',json.dumps({'processed':n,'counts':dict(counts)}),flush=True)
+              time.sleep(.2)
+          save()
+          print('RETRY_FINAL',json.dumps({'processed':len(traces),'counts':dict(counts),'verified':sum('sha256' in r for r in rows.values()),'failed_original_or_known_urls':sum('sha256' not in r for r in rows.values()),'retry_http_status':dict(collections.Counter(str(t['retry'].get('http_status')) for t in traces if 'sha256' not in t['retry']))}),flush=True)
+          PY
+      - name: Save and verify expanded original archive
+        id: save
+        if: always() && steps.restore.outcome == 'success'
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/ro-preservation"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          name=RO-Survivors-original-public-files.tar.gz
+          tar -czf "$tmp/$name" -C "$root" .
+          gzip -t "$tmp/$name"
+          (cd "$tmp"; sha256sum "$name" > SHA256SUMS)
+          remote="rocache:RO-Survivors-Preservation-20261202/$GITHUB_RUN_ID/original"
+          rclone --config "$RUNNER_TEMP/preservation-drive.conf" copyto "$tmp/$name" "$remote/$name" --retries 3 >"$tmp/log" 2>&1
+          rclone --config "$RUNNER_TEMP/preservation-drive.conf" copyto "$tmp/SHA256SUMS" "$remote/SHA256SUMS" --retries 3 >>"$tmp/log" 2>&1
+          rclone --config "$RUNNER_TEMP/preservation-drive.conf" check "$tmp" "$remote" --include "$name" --include SHA256SUMS --one-way >>"$tmp/log" 2>&1
+          echo PRIVATE_EXPANDED_ARCHIVE_VERIFIED
+      - name: Notify Discord of download completion
+        if: always()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          CAPTURE: ${{ steps.capture.outcome }}
+          SAVE: ${{ steps.save.outcome }}
+        run: |
+          python3 - <<'PY'
+          import os,json,pathlib,runpy
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'ro-preservation/preservation-manifest.json'
+          m=json.loads(p.read_text()) if p.exists() else {}
+          ok=sum('sha256'in r for r in m.get('files',[])); fail=sum('sha256'not in r for r in m.get('files',[])); left=m.get('remaining','미확인')
+          full=os.environ.get('CAPTURE')=='success' and os.environ.get('SAVE')=='success' and left==0 and fail==0
+          title='실패 파일 재다운로드 완료' if full else '실패 파일 추적 및 재다운로드 종료 — 잔여 항목 확인'
+          detail=f"검증 파일 {ok}개 / 실패 {fail}개 / 대기 {left}개\n추출: {os.environ.get('CAPTURE')} / 비공개 저장: {os.environ.get('SAVE')}\n재시도 결과: {m.get('retry_summary',{})}\n원본 경로 유지. 다음 단계: 파일 재분류."
+          if not runpy.run_path('tools/llm/discord-notify.py')['send'](title,detail,mention_admin=True):raise SystemExit(1)
+          PY
+      - name: Classify by purpose and create named archives preserving paths
+        id: classify
+        if: always() && steps.restore.outcome == 'success'
+        run: |
+          python3 - "$RUNNER_TEMP/ro-preservation" "$RUNNER_TEMP/ro-classified" <<'PY'
+          import sys,pathlib,json,hashlib,collections,tarfile,csv,re
+          root=pathlib.Path(sys.argv[1]); out=pathlib.Path(sys.argv[2]);out.mkdir()
+          m=json.loads((root/'preservation-manifest.json').read_text())
+          def category(name):
+              p=pathlib.PurePosixPath(name);s=name.lower();e=p.suffix.lower()
+              if re.search(r'\.[0-9a-f]{12}$',s):e=pathlib.PurePosixPath(s.rsplit('.',1)[0]).suffix
+              if e in {'.html','.css','.js','.mjs','.wasm','.map','.webmanifest'}:return '01-client-code'
+              if e in {'.json','.xml','.csv','.txt','.dat','.bin'}:
+                  if any(x in s for x in ('sprite','atlas','animation','tileset')):return '02-sprite-animation-data'
+                  return '03-game-data'
+              if e in {'.spr','.act','.atlas'}:return '02-sprite-animation-data'
+              if e in {'.png','.jpg','.jpeg','.webp','.gif','.svg','.ico','.avif','.bmp','.dds','.tga','.ktx','.ktx2'}:
+                  if re.search(r'(monster|enemy|mob)',s):return '04-monster-graphics'
+                  if re.search(r'(item|equip|weapon|armor|card|gear|icon)',s):return '05-item-equipment-graphics'
+                  if re.search(r'(character|player|job|class|sprite)',s):return '06-character-sprites'
+                  if re.search(r'(map|tile|stage|terrain|background)',s):return '07-map-background-graphics'
+                  if re.search(r'(skill|effect|particle|vfx)',s):return '08-skill-effect-graphics'
+                  return '09-other-graphics'
+              if e in {'.mp3','.wav','.ogg','.m4a','.flac','.aac','.opus'}:
+                  if re.search(r'(bgm|music|soundtrack)',s):return '10-background-music'
+                  if re.search(r'(sfx|effect|se/|sound)',s):return '11-sound-effects'
+                  return '12-other-audio'
+              if e in {'.woff','.woff2','.ttf','.otf'}:return '13-fonts'
+              return '14-other-resources'
+          groups=collections.defaultdict(list);index=[];unique={}
+          for row in m['files']:
+              if 'sha256' not in row:continue
+              rel=row['file'];path=(root/rel).resolve()
+              if not path.is_relative_to(root.resolve()) or not path.is_file():raise RuntimeError('missing original')
+              h=hashlib.sha256()
+              with path.open('rb') as f:
+                  for chunk in iter(lambda:f.read(1024*1024),b''):h.update(chunk)
+              if h.hexdigest()!=row['sha256'] or path.stat().st_size!=row['size']:raise RuntimeError('classification integrity failure')
+              cat=category(rel); index.append({'category':cat,'file':rel,'source':row['url'],'bytes':row['size'],'sha256':row['sha256']})
+              if rel not in unique:unique[rel]=row;groups[cat].append(rel)
+          for cat,files in sorted(groups.items()):
+              name='RO-Survivors-'+cat+'.tar.gz'
+              with tarfile.open(out/name,'w:gz') as a:
+                  for rel in sorted(files):a.add(root/rel,arcname=rel,recursive=False)
+          (out/'file-index.json').write_text(json.dumps(index,ensure_ascii=False,indent=2))
+          with (out/'file-index.csv').open('w',encoding='utf-8-sig',newline='') as f:
+              w=csv.DictWriter(f,fieldnames=['category','file','source','bytes','sha256']);w.writeheader();w.writerows(index)
+          summary={'unique_files':len(unique),'url_entries':len(index),'categories':{k:len(v) for k,v in sorted(groups.items())},'failed_downloads':sum('sha256'not in x for x in m['files']),'remaining':m.get('remaining'),'method':'Extension and original path heuristic; names of category archives are normalized; original paths and filenames are unchanged.'}
+          (out/'classification-summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2))
+          (out/'download-failures.json').write_text(json.dumps([r for r in m['files'] if 'sha256'not in r],ensure_ascii=False,indent=2))
+          if (root/'retry-trace.json').is_file():(out/'retry-trace.json').write_bytes((root/'retry-trace.json').read_bytes())
+          print('CLASSIFICATION_FINAL',json.dumps(summary))
+          PY
+      - name: Store and verify classified archives privately
+        id: classified_save
+        if: always() && steps.classify.outcome == 'success'
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/ro-classified"
+          (cd "$dir"; sha256sum ./* > SHA256SUMS)
+          remote="rocache:RO-Survivors-Preservation-20261202/$GITHUB_RUN_ID/classified"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          rclone --config "$RUNNER_TEMP/preservation-drive.conf" copy "$dir" "$remote" --retries 3 >"$tmp/log" 2>&1
+          rclone --config "$RUNNER_TEMP/preservation-drive.conf" check "$dir" "$remote" --one-way >>"$tmp/log" 2>&1
+          echo PRIVATE_CLASSIFIED_ARCHIVES_VERIFIED
+      - name: Notify Discord of classification completion
+        if: always()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          CLASSIFY: ${{ steps.classify.outcome }}
+          SAVE: ${{ steps.classified_save.outcome }}
+        run: |
+          python3 - <<'PY'
+          import os,json,pathlib,runpy
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'ro-classified/classification-summary.json'
+          s=json.loads(p.read_text()) if p.exists() else {}
+          ok=os.environ.get('CLASSIFY')=='success' and os.environ.get('SAVE')=='success'
+          title='재다운로드 반영 파일 분류 및 이름 정리 완료' if ok else '재다운로드 반영 파일 분류 또는 저장 실패'
+          detail=f"원본 파일 {s.get('unique_files','미확인')}개 / 분류 {len(s.get('categories',{}))}종\n원본 파일명 및 경로 유지, 분류별 압축 파일과 CSV/JSON 목록 작성.\nDrive: RO-Survivors-Preservation-20261202/{os.environ['GITHUB_RUN_ID']}/classified"
+          if not runpy.run_path('tools/llm/discord-notify.py')['send'](title,detail,mention_admin=True):raise SystemExit(1)
+          PY
+      - name: Remove temporary Drive credential
+        if: always()
+        run: rm -f "$RUNNER_TEMP/preservation-drive.conf"
