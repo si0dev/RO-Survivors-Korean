@@ -325,6 +325,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci-dependencies.sh restore browser
+      - name: Extract current game and wiki changes
+        if: github.ref == 'refs/heads/main' && steps.mode.outputs.run == ''
+        run: |
+          umask 077
+          mkdir -p "$UPDATE_DIR" "$LLM_DIR"
+          node tools/llm/update-transfer.mjs refresh-management "$GITHUB_SHA"
+          node tools/llm/extract-update.mjs "$UPDATE_DIR/game.json"
+          node tools/extract-wiki.mjs --output "$UPDATE_DIR/wiki.json"
       - name: Collect retained verified identities
         if: github.ref == 'refs/heads/main' && steps.mode.outputs.run == ''
         env:
@@ -353,16 +361,14 @@ jobs:
             GITHUB_RUN_ID="$source_run" node tools/llm/update-transfer.mjs unpack-result "$tmp/result" "$tmp/llm"
             node tools/llm/update-transfer.mjs collect-retained "$tmp/plan" "$tmp/llm" "$UPDATE_DIR/retained.json"
           done < "$tmp/runs"
-      - name: Extract current game and wiki changes
+      - name: Plan against current management and publication
         id: plan
         if: github.ref == 'refs/heads/main' && steps.mode.outputs.run == ''
         env:
           RO_TRANSLATION_LIMIT: ${{ vars.RO_TRANSLATION_LIMIT || '200' }}
         run: |
           umask 077
-          mkdir -p "$UPDATE_DIR" "$LLM_DIR"
-          node tools/llm/extract-update.mjs "$UPDATE_DIR/game.json"
-          node tools/extract-wiki.mjs --output "$UPDATE_DIR/wiki.json"
+          node tools/llm/update-transfer.mjs refresh-management "$GITHUB_SHA"
           mkdir -p "$UPDATE_DIR/published"
           git fetch --no-tags --depth=1 origin refs/heads/translation-data
           git show FETCH_HEAD:ko.json > "$UPDATE_DIR/published/ko.json"

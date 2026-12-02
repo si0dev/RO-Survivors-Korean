@@ -65,7 +65,12 @@ for attempt in 1 2 3; do
 
   npm test
   node --check dist/ro-ko.user.js
-  if [[ "$data_changed" == true ]]; then node tools/extract-wiki.mjs --verify; fi
+  if [[ "$data_changed" == true ]]; then
+    # Management may already contain unshipped manual edits. Validate every
+    # changed record in the exact proposed release against the fresh snapshot.
+    node tools/verify-current-records.mjs verify "$published/ko.json" "$UPDATE_DIR/current-game.json" "$UPDATE_DIR/current-wiki.json"
+    node tools/extract-wiki.mjs --verify
+  fi
   expected=$(node -p 'require(process.env.UPDATE_DIR+"/summary.json").build')
   test "$(node tools/llm/extract-update.mjs --build-only)" = "$expected"
 

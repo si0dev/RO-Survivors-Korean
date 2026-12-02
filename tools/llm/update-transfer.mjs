@@ -66,6 +66,17 @@ else if(mode==='unpack-plan'){
   if(row.baseline!==undefined)retained.push({id:row.id,sourceHash:row.sourceHash,baseline:row.baseline,status:'REVIEW_REQUIRED'});
  }
  await write(llm,retained);
+}else if(mode==='refresh-management'){
+ if(!/^[a-f0-9]{40}$/.test(src)||execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()!==src)throw Error('INVALID_INVENTORY_SHA');
+ execFileSync('git',['fetch','--no-tags','origin','refs/heads/main'],{stdio:['ignore','ignore','inherit']});
+ const latest=execFileSync('git',['rev-parse','FETCH_HEAD'],{encoding:'utf8'}).trim();
+ // Keep the worker's immutable execution code; only read the latest management
+ // records. If runtime/policy changed, a fresh run must use the new code.
+ try{
+  execFileSync('git',['diff','--quiet',src,latest,'--','src/','tools/','package.json','package-lock.json','.github/workflows/auto-translate.yml','.github/workflows/kaggle-translation-worker.yml','.github/workflows/colab-translation-worker.yml']);
+ }catch{throw Error('INVENTORY_EXECUTION_CODE_CHANGED');}
+ execFileSync('git',['restore','--source='+latest,'--worktree','--','translations/']);
+ console.log('INVENTORY_MANAGEMENT_SHA='+latest);
 }else if(mode==='compatible'){
  if(!/^[a-f0-9]{40}$/.test(src)||!/^[a-f0-9]{40}$/.test(dest))throw Error('INVALID_RECOVERY_SHA');
  execFileSync('git',['diff','--quiet',src,dest,'--','src/core.mjs','tools/llm/live-audit.mjs']);
