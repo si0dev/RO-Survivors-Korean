@@ -118,7 +118,7 @@ SH
 done
 
 # Test the unattended path against a real remote, without real game/Drive access.
-for scenario in success manual policy-change invalid race review-only invalid-review-state; do
+for scenario in success manual policy-change invalid race review-only invalid-review-state stale-management; do
   box="$tmp/auto-$scenario"
   mkdir -p "$box/bin" "$box/runner" "$box/update" "$box/llm"
   git init -q --bare --initial-branch=main "$box/origin"
@@ -166,6 +166,10 @@ writeFileSync(path,JSON.stringify(catalog));
 writeFileSync('translations/game-talents-fixed.json','{"fixture":"검증"}');
 writeFileSync(process.env.UPDATE_DIR+'/summary.json','{"build":"fixture","candidates":1,"memory":0,"model":1,"skipped":[],"unresolved":[]}');
 JS
+    cat > tools/verify-current-records.mjs <<'JS'
+if(process.argv[2]!=='verify')process.exit(1);
+if(process.env.TEST_MODE==='stale-management')process.exit(1);
+JS
     cat > tools/publish-data.mjs <<'JS'
 import {mkdirSync,copyFileSync} from 'node:fs';
 if(process.env.TEST_MODE==='invalid')process.exit(1);
@@ -212,7 +216,7 @@ SH
     export PATH="$box/bin:$PATH" TEST_MODE="$scenario" TEST_RIVAL="$rival" TEST_LOG="$box/log"
     export GITHUB_REPOSITORY=si0dev/RO-Survivors-Korean GITHUB_RUN_ID=9 RUNNER_TEMP="$box/runner" GITHUB_OUTPUT="$box/output" UPDATE_DIR="$box/update" LLM_DIR="$box/llm"
     : > "$TEST_LOG"; : > "$GITHUB_OUTPUT"
-    if [[ "$scenario" == policy-change || "$scenario" == invalid || "$scenario" == invalid-review-state ]]; then
+    if [[ "$scenario" == policy-change || "$scenario" == invalid || "$scenario" == invalid-review-state || "$scenario" == stale-management ]]; then
       if bash "$root/tools/llm/finalize-update.sh"; then exit 1; fi
     else
       bash "$root/tools/llm/finalize-update.sh"
@@ -231,7 +235,7 @@ SH
         test ! -s "$TEST_LOG"
         grep -Fxq 'manual_review=1' "$GITHUB_OUTPUT"
         ;;
-      manual|policy-change|invalid|invalid-review-state)
+      manual|policy-change|invalid|invalid-review-state|stale-management)
         test "$actual" = "$base"
         test ! -s "$TEST_LOG"
         ;;
@@ -317,3 +321,38 @@ JS
     echo "DEPLOYMENT_ISOLATION_PASS $scenario"
   )
 done
+
+
+# The run's checkout can be older than main after another automatic/manual
+# commit. Refresh management files, not the execution code, before planning.
+(
+  box="$tmp/inventory-refresh"
+  mkdir -p "$box"
+  git init -q --bare --initial-branch=main "$box/origin"
+  git clone -q "$box/origin" "$box/work"
+  cd "$box/work"
+  git config user.name test
+  git config user.email test@example.invalid
+  mkdir -p translations src
+  printf 'old\n' > translations/fixture.json
+  printf 'engine\n' > src/fixture.mjs
+  git add . && git commit -qm base && git push -q origin main
+  baseline=$(git rev-parse HEAD)
+  git switch -qc latest
+  printf 'manual corrected\n' > translations/fixture.json
+  git commit -qam translation && git push -q origin HEAD:main
+  git switch -q --detach "$baseline"
+  node "$root/tools/llm/update-transfer.mjs" refresh-management "$baseline"
+  test "$(cat translations/fixture.json)" = 'manual corrected'
+  test "$(git rev-parse HEAD)" = "$baseline"
+  test "$(cat src/fixture.mjs)" = engine
+  git restore translations/
+  git switch -q latest
+  printf 'changed engine\n' > src/fixture.mjs
+  git commit -qam engine && git push -q origin HEAD:main
+  git switch -q --detach "$baseline"
+  if node "$root/tools/llm/update-transfer.mjs" refresh-management "$baseline"; then exit 1; fi
+  test "$(cat translations/fixture.json)" = old
+  test "$(cat src/fixture.mjs)" = engine
+  echo "CURRENT_MANAGEMENT_REFRESH_PASS"
+)
