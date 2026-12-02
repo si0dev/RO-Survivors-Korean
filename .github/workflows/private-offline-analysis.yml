@@ -1,0 +1,199 @@
+name: One-time offline preservation analysis
+on:
+  push:
+    branches: [temporary/game-preservation-20261202]
+    paths: [.github/workflows/private-offline-analysis.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      SOURCE_RUN: '46822445173'
+      REPORT_DIR: ${{ runner.temp }}/ro-offline-report
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Wait for exact preservation run to finish
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          for i in $(seq 1 90); do
+            if data=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" 2>/dev/null); then
+              jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name == $repo and .head_branch == "temporary/game-preservation-20261202" and .head_sha == "8935d52556887ca7d2ae121352160de9c581e916"' <<<"$data" >/dev/null
+              if [[ "$(jq -r .status <<<"$data")" == completed ]]; then
+                jq '{id,status,conclusion}' <<<"$data" > "$REPORT_DIR/source-run.json"
+                echo "Parent finished: $(jq -r .conclusion <<<"$data")"
+                exit 0
+              fi
+            fi
+            sleep 30
+          done
+          echo 'Parent run not confirmed completed within polling limit' >&2
+          exit 1
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Restore existing analysis dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash tools/ci-dependencies.sh restore rclone
+          bash tools/ci-dependencies.sh restore browser
+      - name: Retrieve and verify private archive
+        id: retrieve
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          printf '%s\n' "$RCLONE_CONFIG_SECRET" > "$tmp/drive.conf"
+          unset RCLONE_CONFIG_SECRET
+          remote="rocache:RO-Survivors-Preservation-20261202/$SOURCE_RUN"
+          rclone --config "$tmp/drive.conf" copyto "$remote/RO-Survivors-public-static.tar.gz" "$tmp/RO-Survivors-public-static.tar.gz" --retries 3 >"$tmp/log" 2>&1
+          rclone --config "$tmp/drive.conf" copyto "$remote/SHA256SUMS" "$tmp/SHA256SUMS" --retries 3 >>"$tmp/log" 2>&1
+          (cd "$tmp"; sha256sum -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/ro-offline-files"
+          python3 - "$tmp/RO-Survivors-public-static.tar.gz" "$RUNNER_TEMP/ro-offline-files" <<'PY'
+          import sys,tarfile,pathlib
+          with tarfile.open(sys.argv[1],'r:gz') as a:
+              for m in a.getmembers():
+                  if not (m.isfile() or m.isdir()) or m.name.startswith('/') or '..' in pathlib.PurePosixPath(m.name).parts: raise ValueError('unsafe archive member')
+              a.extractall(sys.argv[2],filter='data')
+          PY
+      - name: Inspect captured game logic and verify every file
+        id: inspect
+        run: |
+          python3 - "$RUNNER_TEMP/ro-offline-files" "$REPORT_DIR" <<'PY'
+          import sys,pathlib,json,hashlib,re,collections
+          root=pathlib.Path(sys.argv[1]); report=pathlib.Path(sys.argv[2])
+          m=json.loads((root/'preservation-manifest.json').read_text())
+          patterns={
+              'local_storage':r'\blocalStorage\b|\bindexedDB\b',
+              'guest_mode':r'guestMode|isGuest|guestAccount|guest.mode|play.as.guest',
+              'offline_mode':r'offlineMode|isOffline|navigator\.onLine|offline.mode',
+              'service_worker':r'serviceWorker|CacheStorage|caches\.open',
+              'combat_calculation':r'calculateDamage|computeDamage|applyDamage|dealDamage|damageMultiplier|damageFormula',
+              'monster_ai':r'updateMonster|updateEnemy|enemyAI|monsterAI|spawnMonster|spawnEnemy',
+              'loot_generation':r'rollLoot|dropLoot|generateLoot|lootTable|dropTable|rollDrop',
+              'game_loop':r'requestAnimationFrame|updateCombat|updateWorld|gameLoop',
+              'network':r'WebSocket|socket\.emit|socket\.on|fetch\s*\(|XMLHttpRequest',
+              'account':r'authToken|accessToken|login|register',
+              'persistence':r'saveGame|loadGame|saveCharacter|loadCharacter|saveProgress|loadProgress'}
+          evidence={k:[] for k in patterns}; bad=[]; missing=[]; total=0; count=0; ext=collections.Counter(); scripts=0
+          for f in m['files']:
+              if 'sha256' not in f: missing.append(f); continue
+              p=(root/f['file']).resolve()
+              if not p.is_relative_to(root.resolve()) or not p.is_file(): bad.append(f['file']); continue
+              h=hashlib.sha256()
+              with p.open('rb') as stream:
+                  for chunk in iter(lambda:stream.read(1024*1024),b''): h.update(chunk)
+              if h.hexdigest()!=f['sha256'] or p.stat().st_size!=f['size']: bad.append(f['file']); continue
+              count+=1; total+=f['size']; ext[p.suffix.lower()]+=1
+              if re.search(r'\.m?js(?:\.[0-9a-f]{12})?$',p.name):
+                  scripts+=1
+                  s=p.read_text(errors='replace')
+                  for key,rx in patterns.items():
+                      matches=list(re.finditer(rx,s,re.I))
+                      if matches:
+                          evidence[key].append({'file':f['file'],'count':len(matches),'samples':[{'offset':v.start(),'context':s[max(0,v.start()-140):v.end()+140]} for v in matches[:12]]})
+          result={'verified_entries':count,'verified_bytes':total,'failed_downloads':len(missing),'unprocessed_queue':m.get('remaining'),'integrity_errors':bad,'extensions':dict(ext),'scripts':scripts,'signals':{k:sum(v['count'] for v in a) for k,a in evidence.items()},'limitations':'Keyword matches are indicators only, not proof of server-independent game logic. Dynamic resource discovery may be incomplete.'}
+          (report/'summary.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
+          (report/'static-evidence.json').write_text(json.dumps({'evidence':evidence,'download_failures':missing},ensure_ascii=False,indent=2))
+          print(json.dumps({k:v for k,v in result.items() if k!='integrity_errors'}))
+          if bad or scripts==0: sys.exit(1)
+          PY
+      - name: Test original web client with all remote requests blocked
+        id: smoke
+        run: |
+          node --input-type=module <<'JS'
+          import { chromium } from 'playwright';
+          import { readFile,writeFile } from 'node:fs/promises';
+          import { resolve } from 'node:path';
+          const root=process.env.RUNNER_TEMP+'/ro-offline-files',report=process.env.REPORT_DIR;
+          const manifest=JSON.parse(await readFile(root+'/preservation-manifest.json','utf8'));
+          const urls=new Map(), paths=new Map();
+          for(const row of manifest.files){
+            if(!row.sha256)continue;
+            const u=new URL(row.url);
+            if(u.origin!=='https://ro-survivors.com')continue;
+            urls.set(u.href,row);
+            if(!paths.has(u.pathname))paths.set(u.pathname,row);
+          }
+          const out={mode:'archived resources only; no remote network; no authentication bypass',served:0,blocked:0,blockedWebSockets:0,missing:[],pageErrors:[],screens:[],guestClicked:false,verifiedGameplay:false};
+          let browser;
+          try{
+            browser=await chromium.launch({headless:true,args:['--disable-background-networking','--disable-sync','--no-first-run']});
+            const ctx=await browser.newContext({serviceWorkers:'block',offline:true});
+            await ctx.routeWebSocket('**/*',ws=>{out.blockedWebSockets++;ws.close();});
+            await ctx.route('**/*',async route=>{
+              const u=new URL(route.request().url());
+              const r=u.origin==='https://ro-survivors.com'&&route.request().method()==='GET'&&(urls.get(u.href)||paths.get(u.pathname));
+              if(!r){out.blocked++;if(out.missing.length<300)out.missing.push({url:u.origin+u.pathname,type:route.request().resourceType()});return route.abort();}
+              out.served++;
+              return route.fulfill({status:200,contentType:r.type||'application/octet-stream',body:await readFile(resolve(root,r.file))});
+            });
+            const page=await ctx.newPage();
+            page.on('pageerror',e=>{if(out.pageErrors.length<30)out.pageErrors.push(String(e.message).slice(0,400));});
+            const snap=async phase=>{out.screens.push({phase,title:await page.title(),body:(await page.locator('body').innerText({timeout:5000})).slice(0,12000),canvas:await page.locator('canvas:visible').count(),buttons:await page.getByRole('button').allTextContents()});};
+            await page.goto('https://ro-survivors.com/',{waitUntil:'domcontentloaded',timeout:30000});
+            await page.waitForTimeout(8000);
+            await snap('initial');
+            const guest=page.getByRole('button',{name:/guest|invitado|게스트/i}).first();
+            if(await guest.isVisible()&&await guest.isEnabled()){
+              await guest.click({timeout:5000});out.guestClicked=true;
+              await page.waitForTimeout(5000);await snap('guest');
+            }
+            await page.screenshot({path:report+'/offline-screen.png',timeout:10000});
+          }catch(e){out.error=String(e.message).slice(0,500);}
+          finally{if(browser)await browser.close();await writeFile(report+'/offline-smoke.json',JSON.stringify(out,null,2));}
+          console.log(JSON.stringify({served:out.served,blocked:out.blocked,blockedWebSockets:out.blockedWebSockets,guestClicked:out.guestClicked,verifiedGameplay:out.verifiedGameplay,smokeError:!!out.error}));
+          if(out.error||!out.served)process.exitCode=1;
+          JS
+      - name: Save private analysis report
+        id: save
+        if: always() && steps.source.outcome == 'success'
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          printf '%s\n' "$RCLONE_CONFIG_SECRET" > "$tmp/drive.conf"
+          unset RCLONE_CONFIG_SECRET
+          remote="rocache:RO-Survivors-Preservation-20261202/$SOURCE_RUN/analysis-$GITHUB_RUN_ID"
+          rclone --config "$tmp/drive.conf" copy "$REPORT_DIR" "$remote" --retries 3 >"$tmp/log" 2>&1
+          rclone --config "$tmp/drive.conf" check "$REPORT_DIR" "$remote" --one-way >>"$tmp/log" 2>&1
+          echo PRIVATE_ANALYSIS_REPORT_VERIFIED
+      - name: Notify Discord of final result
+        if: always()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          SOURCE: ${{ steps.source.outcome }}
+          RETRIEVE: ${{ steps.retrieve.outcome }}
+          INSPECT: ${{ steps.inspect.outcome }}
+          SMOKE: ${{ steps.smoke.outcome }}
+          SAVE: ${{ steps.save.outcome }}
+        run: |
+          python3 - <<'PY'
+          import os,json,pathlib,runpy
+          p=pathlib.Path(os.environ['REPORT_DIR'])
+          def read(name):
+              try:return json.loads((p/name).read_text())
+              except (OSError,ValueError):return {}
+          parent=read('source-run.json'); s=read('summary.json'); b=read('offline-smoke.json')
+          ok=all(os.environ.get(k)=='success' for k in ('SOURCE','RETRIEVE','INSPECT','SMOKE','SAVE'))
+          title='게임 보존 및 오프라인 분석 완료' if ok and parent.get('conclusion')=='success' and not s.get('failed_downloads') and s.get('unprocessed_queue')==0 else '게임 보존 분석 종료 — 부분 완료 또는 실패'
+          detail=f"원본 추출 CI: {parent.get('conclusion','미확인')}\n검증 파일 {s.get('verified_entries','미확인')}개 / 다운로드 실패 {s.get('failed_downloads','미확인')}개 / 미처리 {s.get('unprocessed_queue','미확인')}개\n오프라인 화면 테스트: {os.environ.get('SMOKE','미확인')} / 게스트 진입 시도: {b.get('guestClicked',False)}\n실제 스테이지 전투의 서버 독립 실행은 아직 검증되지 않았습니다.\n비공개 보고서 저장: {os.environ.get('SAVE','미확인')}\n원본 CI: https://github.com/si0dev/RO-Survivors-Korean/actions/runs/46822445173"
+          send=runpy.run_path('tools/llm/discord-notify.py')['send']
+          if not send(title,detail,mention_admin=True):raise SystemExit(1)
+          PY
