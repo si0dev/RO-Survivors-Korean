@@ -1,0 +1,303 @@
+name: Resume private game preservation and classify
+on:
+  push:
+    branches: [temporary/game-preservation-20261202]
+    paths: [.github/workflows/private-game-preservation-resume.yml]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Restore private Drive dependency
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci-dependencies.sh restore rclone
+      - name: Restore verified original archive
+        id: restore
+        env:
+          RCLONE_CONFIG_SECRET: ${{ secrets.RCLONE_CONFIG_V2 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$RCLONE_CONFIG_SECRET" > "$RUNNER_TEMP/preservation-drive.conf"
+          unset RCLONE_CONFIG_SECRET
+          python3 - "$RUNNER_TEMP/preservation-drive.conf" <<'PY'
+          import configparser,sys
+          c=configparser.ConfigParser(interpolation=None); c.read(sys.argv[1])
+          assert c.sections()==['rocache'] and c['rocache'].get('type')=='drive' and c['rocache'].get('scope')=='drive.file'
+          PY
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          remote="rocache:RO-Survivors-Preservation-20261202/46822445173"
+          rclone --config "$RUNNER_TEMP/preservation-drive.conf" copyto "$remote/RO-Survivors-public-static.tar.gz" "$tmp/RO-Survivors-public-static.tar.gz" >"$tmp/log" 2>&1
+          rclone --config "$RUNNER_TEMP/preservation-drive.conf" copyto "$remote/SHA256SUMS" "$tmp/SHA256SUMS" >>"$tmp/log" 2>&1
+          (cd "$tmp"; sha256sum -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/ro-preservation"
+          python3 - "$tmp/RO-Survivors-public-static.tar.gz" "$RUNNER_TEMP/ro-preservation" <<'PY'
+          import sys,tarfile,pathlib
+          with tarfile.open(sys.argv[1],'r:gz') as a:
+              for m in a.getmembers():
+                  if not (m.isfile() or m.isdir()) or m.name.startswith('/') or '..' in pathlib.PurePosixPath(m.name).parts: raise ValueError('unsafe archive member')
+              a.extractall(sys.argv[2],filter='data')
+          PY
+      - name: Resume public resource traversal without count or collection time limit
+        id: capture
+        run: |
+          python3 - "$RUNNER_TEMP/ro-preservation" <<'PY'
+          import sys,pathlib,urllib.request,urllib.parse,urllib.error,re,json,hashlib,time,html.parser,collections,os,subprocess,tempfile,shutil,concurrent.futures
+          root=pathlib.Path(sys.argv[1]).resolve(); origin='https://ro-survivors.com'
+          old=json.loads((root/'preservation-manifest.json').read_text())
+          results={}; seen=set(); queued=set(); queue=collections.deque(); total=0
+          remote='rocache:RO-Survivors-Preservation-20261202/'+os.environ['GITHUB_RUN_ID']
+          cfg=os.environ['RUNNER_TEMP']+'/preservation-drive.conf'
+          extensions=r'(?:m?js|css|json|webmanifest|png|jpe?g|webp|gif|svg|ico|avif|woff2?|ttf|otf|mp3|ogg|wav|m4a|flac|aac|opus|bin|atlas|wasm|spr|act|bmp|webm|mp4|txt|dat|xml|glb|gltf|ktx2?|dds|tga|zip|gz|br|map)'
+          def add(url):
+              if url not in seen and url not in queued:
+                  queued.add(url); queue.append(url)
+          def enqueue(value,base):
+              if not isinstance(value,str) or len(value)>1000: return
+              if value.startswith(('assets/','build/','static/','fonts/','images/','audio/','sprites/')): value='/'+value
+              u=urllib.parse.urlsplit(urllib.parse.urljoin(base,value))
+              if u.scheme!='https' or u.netloc!='ro-survivors.com' or not (u.path.startswith(('/assets/','/build/','/static/','/fonts/','/images/','/audio/','/sprites/')) or re.fullmatch(r'/[^/]+\.(?:html|'+extensions+r')',u.path,re.I)): return
+              if not re.search(r'\.'+extensions+r'$',u.path,re.I) and not u.path.endswith('.html'): return
+              decoded=urllib.parse.unquote(u.path)
+              if '..' in decoded.split('/') or '\\' in decoded or '\x00' in decoded: return
+              add(urllib.parse.urlunsplit((u.scheme,u.netloc,u.path,u.query,'')))
+          class Page(html.parser.HTMLParser):
+              def __init__(self,base): super().__init__(); self.base=base
+              def handle_starttag(self,tag,attrs):
+                  for k,v in attrs:
+                      if k in ('src','href','poster') and v and tag in ('script','link','img','source','video','audio','a'): enqueue(v,self.base)
+                      if k=='srcset' and v:
+                          for x in v.split(','):
+                              if x.strip(): enqueue(x.strip().split()[0],self.base)
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  if urllib.parse.urlsplit(newurl).netloc!='ro-survivors.com' or not newurl.startswith('https://'): raise ValueError('external redirect')
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          def scan(row):
+              url=row['url']; p=urllib.parse.urlsplit(url); path=root/row['file']
+              if row['type']!='text/html' and not p.path.endswith(('.js','.mjs','.css','.json','.webmanifest','.xml')): return
+              data=path.read_text(encoding='utf-8',errors='replace')
+              if row['type']=='text/html': Page(url).feed(data)
+              for m in re.finditer(r"""["']((?:https://ro-survivors\.com/|/|\.{1,2}/|assets/|build/)[^"'<>\\\s]{1,350}\."""+extensions+r"""(?:\?[^"'<>\\\s]{0,120})?)["']""",data,re.I):
+                  enqueue(m.group(1),url)
+              for m in re.finditer(r"""url\(\s*['"]?([^'")\s]+)""",data,re.I): enqueue(m.group(1),url)
+              if p.path.endswith(('.json','.webmanifest')):
+                  def walk(v):
+                      if isinstance(v,dict):
+                          for k,w in v.items(): walk(k); walk(w)
+                      elif isinstance(v,list):
+                          for w in v: walk(w)
+                      elif isinstance(v,str) and re.search(r'\.'+extensions+r'$',v,re.I): enqueue(v,url)
+                  try: walk(json.loads(data))
+                  except (ValueError,RecursionError): pass
+              if re.fullmatch(r'/build/main-[^/]+\.js',p.path):
+                  b=re.search(r'RO Survivors[^*\n]*?Build\s+([0-9a-f]{7,64})\b',data,re.I)
+                  if b: add(origin+'/assets/manifest.json?v='+b.group(1))
+          def digest(path):
+              h=hashlib.sha256()
+              with path.open('rb') as f:
+                  for chunk in iter(lambda:f.read(1024*1024),b''): h.update(chunk)
+              return h.hexdigest()
+          for row in old['files']:
+              if 'sha256' not in row: continue
+              path=(root/row['file']).resolve()
+              if not path.is_relative_to(root) or not path.is_file() or path.stat().st_size!=row['size'] or digest(path)!=row['sha256']: raise RuntimeError('original entry integrity failure')
+              results[row['url']]=row; seen.add(row['url']); total+=row['size']
+          initial=len(results)
+          for u in [origin+'/',origin+'/talents.html',origin+'/descargas.html',origin+'/assets/manifest.json',*old.get('pending_urls',[])]: add(u)
+          for row in list(results.values()): scan(row)
+          for row in old['files']:
+              if 'sha256' not in row: add(row['url'])
+          print('RESUME_INITIAL',json.dumps({'reused':initial,'unique_pending':len(queue)}),flush=True)
+          tmpdir=pathlib.Path(tempfile.mkdtemp(prefix='ro-download-',dir=os.environ['RUNNER_TEMP']))
+          def fetch(url):
+              opener=urllib.request.build_opener(Redirect())
+              for attempt in range(4):
+                  tmp=None
+                  try:
+                      req=urllib.request.Request(url,headers={'User-Agent':'Personal game preservation (public static resources)'})
+                      with opener.open(req,timeout=30) as r:
+                          typ=r.headers.get_content_type()
+                          if not urllib.parse.urlsplit(url).path.endswith(('.html','/')) and typ=='text/html': raise ValueError('unexpected HTML response')
+                          with tempfile.NamedTemporaryFile(dir=tmpdir,delete=False) as f:
+                              tmp=pathlib.Path(f.name); h=hashlib.sha256(); size=0
+                              while True:
+                                  chunk=r.read(1024*1024)
+                                  if not chunk: break
+                                  f.write(chunk);h.update(chunk);size+=len(chunk)
+                          expected=r.headers.get('Content-Length')
+                          if expected and int(expected)!=size: raise OSError('incomplete response')
+                      return {'url':url,'type':typ,'size':size,'sha256':h.hexdigest(),'tmp':tmp}
+                  except Exception as e:
+                      if tmp: tmp.unlink(missing_ok=True)
+                      code=getattr(e,'code',None)
+                      if attempt==3 or code in (400,401,403,404,410) or isinstance(e,ValueError):
+                          return {'url':url,'error':type(e).__name__,'http_status':code}
+                      time.sleep(min(30,2**(attempt+1)))
+          def snapshot():
+              manifest=dict(origin=origin,files=list(results.values()),remaining=len(queue),pending_urls=list(queue),attempted=len(seen),bytes=total,scope='Discovered public static resources only; server state not captured',reused=initial)
+              p=root/'preservation-manifest.json'; temp=p.with_suffix('.tmp')
+              temp.write_text(json.dumps(manifest,ensure_ascii=False,indent=2));temp.replace(p)
+              return manifest
+          def checkpoint():
+              snapshot()
+              # Private incremental checkpoint; never overwrite the original verified archive.
+              with tempfile.TemporaryFile() as log:
+                  for args in [['copy',str(root),remote+'/checkpoint','--exclude','preservation-manifest.json','--transfers','4'],['copyto',str(root/'preservation-manifest.json'),remote+'/checkpoint/preservation-manifest.json']]:
+                      p=subprocess.run(['rclone','--config',cfg,*args,'--retries','3'],stdout=log,stderr=log)
+                      if p.returncode: print('CHECKPOINT_TRANSFER_FAILED',flush=True);return
+              print('PRIVATE_CHECKPOINT_SAVED',flush=True)
+          last=time.monotonic(); processed=0
+          with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+              while queue:
+                  batch=[]
+                  while queue and len(batch)<3:
+                      u=queue.popleft();queued.discard(u)
+                      if u in seen:continue
+                      seen.add(u);batch.append(u)
+                  for row in pool.map(fetch,batch):
+                      url=row['url'];p=urllib.parse.urlsplit(url)
+                      if 'sha256' in row:
+                          path=(root/(p.path.lstrip('/') or 'index.html')).resolve()
+                          if not path.is_relative_to(root): raise RuntimeError('invalid target')
+                          tmp=row.pop('tmp')
+                          if path.exists() and digest(path)!=row['sha256']:
+                              path=path.with_name(path.name+'.'+hashlib.sha256(url.encode()).hexdigest()[:12])
+                          path.parent.mkdir(parents=True,exist_ok=True)
+                          if path.exists() and digest(path)==row['sha256']:tmp.unlink()
+                          else:shutil.move(str(tmp),str(path))
+                          row['file']=str(path.relative_to(root));total+=row['size'];results[url]=row;scan(row)
+                      else:results[url]=row
+                      processed+=1
+                  if processed%99<3:print('RESUME_PROGRESS',json.dumps({'processed':processed,'remaining':len(queue),'verified':sum('sha256'in x for x in results.values())}),flush=True)
+                  if time.monotonic()-last>=300:checkpoint();last=time.monotonic()
+                  time.sleep(.2)
+          checkpoint()
+          m=snapshot()
+          print('RESUME_FINAL',json.dumps({'reused':initial,'verified':sum('sha256'in r for r in m['files']),'failed':sum('sha256'not in r for r in m['files']),'remaining':m['remaining'],'bytes':m['bytes']}),flush=True)
+          PY
+      - name: Save and verify expanded original archive
+        id: save
+        if: always() && steps.restore.outcome == 'success'
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/ro-preservation"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          name=RO-Survivors-original-public-files.tar.gz
+          tar -czf "$tmp/$name" -C "$root" .
+          gzip -t "$tmp/$name"
+          (cd "$tmp"; sha256sum "$name" > SHA256SUMS)
+          remote="rocache:RO-Survivors-Preservation-20261202/$GITHUB_RUN_ID/original"
+          rclone --config "$RUNNER_TEMP/preservation-drive.conf" copyto "$tmp/$name" "$remote/$name" --retries 3 >"$tmp/log" 2>&1
+          rclone --config "$RUNNER_TEMP/preservation-drive.conf" copyto "$tmp/SHA256SUMS" "$remote/SHA256SUMS" --retries 3 >>"$tmp/log" 2>&1
+          rclone --config "$RUNNER_TEMP/preservation-drive.conf" check "$tmp" "$remote" --include "$name" --include SHA256SUMS --one-way >>"$tmp/log" 2>&1
+          echo PRIVATE_EXPANDED_ARCHIVE_VERIFIED
+      - name: Notify Discord of download completion
+        if: always()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          CAPTURE: ${{ steps.capture.outcome }}
+          SAVE: ${{ steps.save.outcome }}
+        run: |
+          python3 - <<'PY'
+          import os,json,pathlib,runpy
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'ro-preservation/preservation-manifest.json'
+          m=json.loads(p.read_text()) if p.exists() else {}
+          ok=sum('sha256'in r for r in m.get('files',[])); fail=sum('sha256'not in r for r in m.get('files',[])); left=m.get('remaining','미확인')
+          full=os.environ.get('CAPTURE')=='success' and os.environ.get('SAVE')=='success' and left==0 and fail==0
+          title='게임 원본 추가 다운로드 완료' if full else '게임 원본 추가 다운로드 종료 — 누락 또는 실패 확인 필요'
+          detail=f"검증 파일 {ok}개 / 실패 {fail}개 / 대기 {left}개\n추출: {os.environ.get('CAPTURE')} / 비공개 저장: {os.environ.get('SAVE')}\n원본 경로 유지. 다음 단계: 파일 분류 및 이름 정리."
+          if not runpy.run_path('tools/llm/discord-notify.py')['send'](title,detail,mention_admin=True):raise SystemExit(1)
+          PY
+      - name: Classify by purpose and create named archives preserving paths
+        id: classify
+        if: always() && steps.restore.outcome == 'success'
+        run: |
+          python3 - "$RUNNER_TEMP/ro-preservation" "$RUNNER_TEMP/ro-classified" <<'PY'
+          import sys,pathlib,json,hashlib,collections,tarfile,csv,re
+          root=pathlib.Path(sys.argv[1]); out=pathlib.Path(sys.argv[2]);out.mkdir()
+          m=json.loads((root/'preservation-manifest.json').read_text())
+          def category(name):
+              p=pathlib.PurePosixPath(name);s=name.lower();e=p.suffix.lower()
+              if re.search(r'\.[0-9a-f]{12}$',s):e=pathlib.PurePosixPath(s.rsplit('.',1)[0]).suffix
+              if e in {'.html','.css','.js','.mjs','.wasm','.map','.webmanifest'}:return '01-client-code'
+              if e in {'.json','.xml','.csv','.txt','.dat','.bin'}:
+                  if any(x in s for x in ('sprite','atlas','animation','tileset')):return '02-sprite-animation-data'
+                  return '03-game-data'
+              if e in {'.spr','.act','.atlas'}:return '02-sprite-animation-data'
+              if e in {'.png','.jpg','.jpeg','.webp','.gif','.svg','.ico','.avif','.bmp','.dds','.tga','.ktx','.ktx2'}:
+                  if re.search(r'(monster|enemy|mob)',s):return '04-monster-graphics'
+                  if re.search(r'(item|equip|weapon|armor|card|gear|icon)',s):return '05-item-equipment-graphics'
+                  if re.search(r'(character|player|job|class|sprite)',s):return '06-character-sprites'
+                  if re.search(r'(map|tile|stage|terrain|background)',s):return '07-map-background-graphics'
+                  if re.search(r'(skill|effect|particle|vfx)',s):return '08-skill-effect-graphics'
+                  return '09-other-graphics'
+              if e in {'.mp3','.wav','.ogg','.m4a','.flac','.aac','.opus'}:
+                  if re.search(r'(bgm|music|soundtrack)',s):return '10-background-music'
+                  if re.search(r'(sfx|effect|se/|sound)',s):return '11-sound-effects'
+                  return '12-other-audio'
+              if e in {'.woff','.woff2','.ttf','.otf'}:return '13-fonts'
+              return '14-other-resources'
+          groups=collections.defaultdict(list);index=[];unique={}
+          for row in m['files']:
+              if 'sha256' not in row:continue
+              rel=row['file'];path=(root/rel).resolve()
+              if not path.is_relative_to(root.resolve()) or not path.is_file():raise RuntimeError('missing original')
+              h=hashlib.sha256()
+              with path.open('rb') as f:
+                  for chunk in iter(lambda:f.read(1024*1024),b''):h.update(chunk)
+              if h.hexdigest()!=row['sha256'] or path.stat().st_size!=row['size']:raise RuntimeError('classification integrity failure')
+              cat=category(rel); index.append({'category':cat,'file':rel,'source':row['url'],'bytes':row['size'],'sha256':row['sha256']})
+              if rel not in unique:unique[rel]=row;groups[cat].append(rel)
+          for cat,files in sorted(groups.items()):
+              name='RO-Survivors-'+cat+'.tar.gz'
+              with tarfile.open(out/name,'w:gz') as a:
+                  for rel in sorted(files):a.add(root/rel,arcname=rel,recursive=False)
+          (out/'file-index.json').write_text(json.dumps(index,ensure_ascii=False,indent=2))
+          with (out/'file-index.csv').open('w',encoding='utf-8-sig',newline='') as f:
+              w=csv.DictWriter(f,fieldnames=['category','file','source','bytes','sha256']);w.writeheader();w.writerows(index)
+          summary={'unique_files':len(unique),'url_entries':len(index),'categories':{k:len(v) for k,v in sorted(groups.items())},'failed_downloads':sum('sha256'not in x for x in m['files']),'remaining':m.get('remaining'),'method':'Extension and original path heuristic; names of category archives are normalized; original paths and filenames are unchanged.'}
+          (out/'classification-summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2))
+          (out/'download-failures.json').write_text(json.dumps([r for r in m['files'] if 'sha256'not in r],ensure_ascii=False,indent=2))
+          print('CLASSIFICATION_FINAL',json.dumps(summary))
+          PY
+      - name: Store and verify classified archives privately
+        id: classified_save
+        if: always() && steps.classify.outcome == 'success'
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/ro-classified"
+          (cd "$dir"; sha256sum ./* > SHA256SUMS)
+          remote="rocache:RO-Survivors-Preservation-20261202/$GITHUB_RUN_ID/classified"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          rclone --config "$RUNNER_TEMP/preservation-drive.conf" copy "$dir" "$remote" --retries 3 >"$tmp/log" 2>&1
+          rclone --config "$RUNNER_TEMP/preservation-drive.conf" check "$dir" "$remote" --one-way >>"$tmp/log" 2>&1
+          echo PRIVATE_CLASSIFIED_ARCHIVES_VERIFIED
+      - name: Notify Discord of classification completion
+        if: always()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          CLASSIFY: ${{ steps.classify.outcome }}
+          SAVE: ${{ steps.classified_save.outcome }}
+        run: |
+          python3 - <<'PY'
+          import os,json,pathlib,runpy
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'ro-classified/classification-summary.json'
+          s=json.loads(p.read_text()) if p.exists() else {}
+          ok=os.environ.get('CLASSIFY')=='success' and os.environ.get('SAVE')=='success'
+          title='게임 보존 파일 분류 및 이름 정리 완료' if ok else '게임 보존 파일 분류 또는 저장 실패'
+          detail=f"원본 파일 {s.get('unique_files','미확인')}개 / 분류 {len(s.get('categories',{}))}종\n원본 파일명 및 경로 유지, 분류별 압축 파일과 CSV/JSON 목록 작성.\nDrive: RO-Survivors-Preservation-20261202/{os.environ['GITHUB_RUN_ID']}/classified"
+          if not runpy.run_path('tools/llm/discord-notify.py')['send'](title,detail,mention_admin=True):raise SystemExit(1)
+          PY
+      - name: Remove temporary Drive credential
+        if: always()
+        run: rm -f "$RUNNER_TEMP/preservation-drive.conf"
