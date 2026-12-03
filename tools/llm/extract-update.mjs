@@ -67,14 +67,6 @@ else{
   if(observed.has(r.id)&&observed.get(r.id).sourceHash!==r.sourceHash)throw Error('Conflicting historical source ID');
   observed.set(r.id,r);
  }
- // TEMPORARY manual Render extraction: encrypt only the pending rows for this session.
- if(render&&!all&&process.env.GITHUB_ACTIONS==='true'&&rows.length){
-  const {randomBytes,createCipheriv,publicEncrypt}=await import('node:crypto');
-  const key=randomBytes(32),iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);
-  const data=Buffer.concat([cipher.update(JSON.stringify(rows),'utf8'),cipher.final()]);
-  const wrapped=publicEncrypt({key:"-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAl2jvuWCOD/BAAW/YQwmS\n8He5V4doCVh5ZSKj+OZMKLkHTi8+cnaHKTtNBnpp2AC+3xpYGfN0Rai+/Yyi+ae3\nbdyOFKW5fZ22JSXVaJYKp5TMzK1eCSZcn5pVNdKryRNLZQ0JqC7b4L/3Xq36v0WX\nideg35IYUNqpFjWFl2q/B9cdmWo8Egp+qxJCTJzDcewOGvyMzfCWQOJMcTHDihMl\nRmv5L/KO++kLMDL10ToR+UoAozCNp+F0yJW9NfDKSC3EA2qnaxsQiiRew2M3k/oU\nTsySnmY4A7kpRubbhuVU2rPfJTTZDqVHQq8C+NIeC/ozOJbVZkD081e1F2v1Vlhk\npwIDAQAB\n-----END PUBLIC KEY-----",oaepHash:'sha256'},key);
-  console.log('MANUAL_SEALED_ROWS '+JSON.stringify({key:wrapped.toString('base64'),iv:iv.toString('base64'),tag:cipher.getAuthTag().toString('base64'),data:data.toString('base64')}));
- }
  await writeFile(output,JSON.stringify({build:main.build,rows,observed:[...observed.values()].map(({id,sourceHash,kind})=>({id,sourceHash,kind}))}),{mode:0o600});
  console.log('GAME_UPDATE_BUILD='+main.build+(all?' ALL_EXTRACTED=':' NEW_OR_CHANGED=')+rows.length);
  console.log('EXTRACTION_COVERAGE '+JSON.stringify({total:unique.size,inline:[...unique.values()].filter(r=>r.kind==='inline').length,tables:snapshots.map(s=>s.tableCount)}));
