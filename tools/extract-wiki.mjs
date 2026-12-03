@@ -94,8 +94,10 @@ async function scanWiki(korean=false,mark=()=>{}){
  await nav.waitFor({state:'visible',timeout:20000});
  await detail.waitFor({state:'visible',timeout:20000});
  mark('navigation');
- const names=await nav.evaluate(el=>[...el.querySelectorAll('button[data-sec]')].map(x=>({id:x.dataset.sec,label:x.querySelector('b')?.textContent.trim()}))); 
- if(names.length<20||new Set(names.map(n=>n.id)).size!==names.length||names.some(n=>!n.id||!n.label))throw Error('Incomplete or ambiguous wiki navigation');
+ const names=await nav.evaluate(el=>[...el.querySelectorAll('button[data-sec]')].map(x=>({id:x.dataset.sec,label:(x.querySelector('b')?.textContent||x.textContent||x.getAttribute('aria-label')||x.title||'').trim()})));
+ const navigation={categories:names.length,unique:new Set(names.map(n=>n.id)).size,missingIds:names.filter(n=>!n.id).length,missingLabels:names.filter(n=>!n.label).length};
+ console.log('WIKI_NAV_COVERAGE '+JSON.stringify(navigation));
+ if(navigation.categories<20||navigation.unique!==navigation.categories||navigation.missingIds||navigation.missingLabels)throw Error('Incomplete or ambiguous wiki navigation');
  console.log('NAV '+JSON.stringify(privateDetails?names:{categories:names.length}));
  mark('build');
  const urls=await page.evaluate(()=>[...document.scripts].map(x=>x.src).filter(Boolean)
