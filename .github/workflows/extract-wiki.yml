@@ -51,16 +51,18 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import { extractSnapshot, worklist, identify } from './src/core.mjs';
-          import { sourceSnapshot, findPageBundle } from './src/browser.mjs';
+          import { sourceSnapshot, loadPageBundle, findPageBundle, RENDER_GAME_ORIGIN } from './src/browser.mjs';
           import { loadRecords } from './tools/records.mjs';
-          const origin = 'https://ro-survivors.com';
-          async function get(url) {
+          const origin = RENDER_GAME_ORIGIN;
+          async function get(url,{allowMissing=false}={}) {
             const r = await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(20000)});
+            if(r.status===404&&allowMissing)return null;
             if(!r.ok || new URL(r.url).origin !== origin) throw Error('HTTP '+r.status+' for '+new URL(url).pathname);
             return r.text();
           }
           const html = await get(origin+'/');
-          const talents = await get(origin+'/talents.html');
+          const talents = await get(origin+'/talents.html',{allowMissing:true});
+          if(talents===null) console.log('TALENTS_PAGE_UNAVAILABLE=404');
           const queue = new Set();
           function add(raw,base) {
             try {
@@ -68,7 +70,7 @@ jobs:
               if(u.origin===origin && (/\.m?js$/i.test(u.pathname)||/\/assets\/manifest\.json$/i.test(u.pathname))) queue.add(u.href);
             } catch {}
           }
-          for(const m of (html+'\n'+talents).matchAll(/(?:src|href)\s*=\s*["']([^"']+)["']/gi)) add(m[1],origin+'/');
+          for(const m of (html+'\n'+(talents??'')).matchAll(/(?:src|href)\s*=\s*["']([^"']+)["']/gi)) add(m[1],origin+'/');
           add('/assets/manifest.json',origin);
           const files=[],errors=[];
           for(const url of queue) {
@@ -83,7 +85,7 @@ jobs:
           }
           console.log('Resources fetched:',files.length,'errors:',errors.length);
           console.log('JS:',files.filter(f=>/\.m?js$/i.test(new URL(f.url).pathname)).length,'manifest:',files.filter(f=>/\/manifest\.json$/.test(new URL(f.url).pathname)).length);
-          if(errors.length || !files.some(f=>/\/build\/main-[^/]+\.js$/.test(new URL(f.url).pathname)) || !files.some(f=>/\/build\/talents-[^/]+\.js$/.test(new URL(f.url).pathname)) || !files.some(f=>/\/manifest\.json$/.test(new URL(f.url).pathname))) throw Error('Incomplete resources');
+          if(errors.length || !files.some(f=>/\/chunks\/main-[^/]+\.js$/.test(new URL(f.url).pathname)) || (talents!==null&&!findPageBundle(files.map(f=>f.url),origin+'/talents.html')) || !files.some(f=>/\/manifest\.json$/.test(new URL(f.url).pathname))) throw Error('Incomplete resources');
           const snapshot=extractSnapshot(files);
           if(snapshot.newsScanFailed) throw Error('Latest news extraction failed');
           const records=await loadRecords();
@@ -94,8 +96,8 @@ jobs:
           // Verify composed equipment labels against current public resources, without retaining the source.
           const {buildScanDictionary}=await import('./src/browser.mjs');
           const {createGearNameTranslator}=await import('./src/language-adapter.mjs');
-          const currentMain=findPageBundle(files.map(f=>f.url),origin+'/');
-          const current=await sourceSnapshot({kind:'main',url:currentMain,build:snapshot.build,content:files.find(f=>f.url===currentMain).content},async url=>files.find(f=>f.url===url)?.content??await get(url));
+          const read=async url=>files.find(f=>f.url===url)?.content??await get(url);
+          const current=await sourceSnapshot(await loadPageBundle(files.map(f=>f.url),origin+'/',read),read);
           const identified=await Promise.all(current.rows.map(identify));
           const {nameDictionary}=buildScanDictionary(identified,[],records);
 
@@ -119,9 +121,9 @@ jobs:
           // Audit both runtime entry points, not only the first shared map in the combined extraction.
           const seen=new Set(rows.map(r=>r.id));
           const cached=new Map(files.map(f=>[f.url,f.content]));
-          const read=async url=>cached.get(url)??await get(url);
-          let complete=true;
+          let complete=talents!==null;
           for(const [kind,page] of [['main',origin+'/'],['talents',origin+'/talents.html']]){
+            if(kind==='talents'&&talents===null)continue;
             try{
               const url=findPageBundle([...cached.keys()],page);
               if(!url)throw Error('Entry bundle missing');
@@ -143,7 +145,7 @@ jobs:
           set -euo pipefail
           p=$(mktemp)
           trap 'rm -f "$p"' EXIT
-          node tools/llm/extract-update.mjs "$p"
+          node tools/llm/extract-update.mjs "$p" --render
           node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log("PRODUCTION_PENDING="+d.rows.length)' "$p"
   extract-wiki:
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.task == 'wiki') || github.event_name == 'push' || github.event_name == 'pull_request' }}
@@ -158,21 +160,9 @@ jobs:
         id: build
         shell: bash
         run: |
-          node --input-type=module <<'NODE'
-          import { appendFileSync } from 'node:fs';
-          import { findPageBundle } from './src/browser.mjs';
-          const origin='https://ro-survivors.com/';
-          const html=await fetch(origin,{cache:'no-store',signal:AbortSignal.timeout(20000)});
-          if(!html.ok)throw Error('Game HTTP '+html.status);
-          const urls=[...(await html.text()).matchAll(/(?:src|href)\s*=\s*["']([^"']+)["']/gi)].map(m=>m[1]);
-          const url=findPageBundle(urls,origin);
-          if(!url)throw Error('Main bundle missing');
-          const res=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(20000)});
-          if(!res.ok)throw Error('Bundle HTTP '+res.status);
-          const build=(await res.text()).match(/RO Survivors[^*\n]*?Build\s+([0-9a-f]{7,64})\b/i)?.[1];
-          if(!build)throw Error('Build missing');
-          appendFileSync(process.env.GITHUB_OUTPUT,'id='+build+'\n');
-          NODE
+          build=$(node tools/llm/extract-update.mjs --build-only --render)
+          [[ "$build" =~ ^[0-9a-f]{7,64}$ ]]
+          echo "id=$build" >> "$GITHUB_OUTPUT"
       - name: Fingerprint translation-relevant runtime inputs
         id: inputs
         shell: bash
@@ -195,6 +185,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci-dependencies.sh restore browser
       - if: github.event_name == 'workflow_dispatch' || steps.verified.outputs.cache-hit != 'true'
-        run: node tools/extract-wiki.mjs --verify
+        run: node tools/extract-wiki.mjs --verify --render
       - if: github.event_name == 'workflow_dispatch' || steps.verified.outputs.cache-hit != 'true'
         run: mkdir -p .wiki-verification && touch .wiki-verification/success
