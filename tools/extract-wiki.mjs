@@ -28,7 +28,23 @@ async function scanWiki(korean=false,mark=()=>{}){
   });
   await page.addInitScript({content:"localStorage.setItem('ro-survivors:settings',JSON.stringify({lang:'en'}));\n"+assets['ro-ko.user.js']});
  }else await page.addInitScript(()=>{localStorage.setItem('ro-survivors:settings',JSON.stringify({lang:'en'}));});
+ let errorFrame=null;
+ const responseSummary={manifest:[],failed:[],jsonErrors:0};
+ page.on('response',r=>{
+  try{
+   const u=new URL(r.url());
+   if(u.origin!==origin)return;
+   if(u.pathname==='/assets/manifest.json')responseSummary.manifest.push(r.status());
+   if(r.status()>=400&&/\.json$/i.test(u.pathname))responseSummary.jsonErrors++;
+  }catch{}
+ });
+ page.on('requestfailed',r=>{
+  const type=r.resourceType(),err=r.failure()?.errorText??'';
+  if(responseSummary.failed.length<25)responseSummary.failed.push({type,error:/^net::ERR_[A-Z_]+$/.test(err)?err:'redacted'});
+ });
  page.on('pageerror',e=>{
+  const match=String(e.stack??'').match(/(https:\/\/[^\s():]+\/(?:chunks|build)\/[A-Za-z0-9._-]+\.js):(\d+):(\d+)/);
+  if(match&&new URL(match[1]).origin===origin)errorFrame={url:match[1],line:Number(match[2]),column:Number(match[3])};
   if(privateDetails){console.log('PAGE ERROR '+e.message.slice(0,250));return;}
   const message=String(e.message??'');
   const safe=message.match(/^(?:Cannot read properties of (?:undefined|null) \(reading '[A-Za-z_$][\w$]*'\)|[\w$.]+ is (?:not defined|not a function))$/)?.[0];
@@ -60,6 +76,8 @@ async function scanWiki(korean=false,mark=()=>{}){
  }
  mark('wiki-entry');
  await button.waitFor({state:'visible',timeout:90000});
+ // Let the normal startup resource loader settle before opening the public wiki.
+ if(origin===RENDER_GAME_ORIGIN)await page.waitForLoadState('networkidle',{timeout:30000}).catch(()=>{});
  if(korean){
   await dismissNotice();
   await page.waitForFunction(()=>!!window.__roKoLocal,null,{timeout:90000});
@@ -102,6 +120,20 @@ async function scanWiki(korean=false,mark=()=>{}){
  // A visible but empty navigation container is not a ready wiki.
  await nav.locator('button[data-sec]').first().waitFor({state:'attached',timeout:15000}).catch(()=>{});
  if(await nav.locator('button[data-sec]').count()===0){
+  console.log('WIKI_RESOURCE_DIAGNOSTIC '+JSON.stringify(responseSummary));
+  if(errorFrame){
+   try{
+    const context=await page.evaluate(async frame=>{
+     const response=await fetch(frame.url,{cache:'no-store'});if(!response.ok)return {status:response.status};
+     const line=(await response.text()).split('\n')[frame.line-1]??'';
+     const start=Math.max(0,frame.column-80),end=frame.column+80;
+     const nearby=line.slice(start,end);
+     const receivers=[...new Set([...nearby.matchAll(/\b([\w$]+(?:\.[\w$]+)*)\.items\b/g)].map(m=>m[1]))];
+     return {line:frame.line,column:frame.column,receivers};
+    },errorFrame);
+    console.log('WIKI_ERROR_LOCATION '+JSON.stringify(context));
+   }catch{console.log('WIKI_ERROR_LOCATION unavailable');}
+  }
   console.log('WIKI_NAV_STRUCTURE '+JSON.stringify(await nav.evaluate(el=>({
    children:el.children.length,buttons:el.querySelectorAll('button').length,
    links:el.querySelectorAll('a').length,roles:el.querySelectorAll('[role=button],[role=tab]').length,
