@@ -28,7 +28,12 @@ async function scanWiki(korean=false,mark=()=>{}){
   });
   await page.addInitScript({content:"localStorage.setItem('ro-survivors:settings',JSON.stringify({lang:'en'}));\n"+assets['ro-ko.user.js']});
  }else await page.addInitScript(()=>{localStorage.setItem('ro-survivors:settings',JSON.stringify({lang:'en'}));});
- page.on('pageerror',e=>console.log(privateDetails?'PAGE ERROR '+e.message.slice(0,250):'PAGE ERROR'));
+ page.on('pageerror',e=>{
+  if(privateDetails){console.log('PAGE ERROR '+e.message.slice(0,250));return;}
+  const message=String(e.message??'');
+  const safe=message.match(/^(?:Cannot read properties of (?:undefined|null) \(reading '[A-Za-z_$][\w$]*'\)|[\w$.]+ is (?:not defined|not a function))$/)?.[0];
+  console.log('WIKI_PAGE_ERROR '+JSON.stringify({name:['TypeError','ReferenceError','SyntaxError','Error','RangeError'].includes(e.name)?e.name:'Other',detail:safe??'redacted'}));
+ });
  await page.goto(origin+'/',{waitUntil:'domcontentloaded',timeout:60000});
  const button=page.locator('#wiki-btn');
  const dialog=page.locator('#npc-dialog');
@@ -94,6 +99,16 @@ async function scanWiki(korean=false,mark=()=>{}){
  await nav.waitFor({state:'visible',timeout:20000});
  await detail.waitFor({state:'visible',timeout:20000});
  mark('navigation');
+ // A visible but empty navigation container is not a ready wiki.
+ await nav.locator('button[data-sec]').first().waitFor({state:'attached',timeout:15000}).catch(()=>{});
+ if(await nav.locator('button[data-sec]').count()===0){
+  console.log('WIKI_NAV_STRUCTURE '+JSON.stringify(await nav.evaluate(el=>({
+   children:el.children.length,buttons:el.querySelectorAll('button').length,
+   links:el.querySelectorAll('a').length,roles:el.querySelectorAll('[role=button],[role=tab]').length,
+   dataAttributes:[...new Set([...el.querySelectorAll('*')].flatMap(n=>n.getAttributeNames().filter(a=>a.startsWith('data-'))))].sort().slice(0,30),
+   textLength:el.textContent.trim().length
+  }))));
+ }
  const names=await nav.evaluate(el=>[...el.querySelectorAll('button[data-sec]')].map(x=>({id:x.dataset.sec,label:(x.querySelector('b')?.textContent||x.textContent||x.getAttribute('aria-label')||x.title||'').trim()})));
  const navigation={categories:names.length,unique:new Set(names.map(n=>n.id)).size,missingIds:names.filter(n=>!n.id).length,missingLabels:names.filter(n=>!n.label).length};
  console.log('WIKI_NAV_COVERAGE '+JSON.stringify(navigation));
