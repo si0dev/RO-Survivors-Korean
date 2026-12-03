@@ -40,3 +40,13 @@ test('inline source reuse is exact and unambiguous, with contextual keys taking 
  assert.equal(compare([row],{...records,conflict:{...approval,ko:'안녕'}}).missing,1);
  assert.equal((await worklist({rows:[row]},{...records,[row.id]:{sourceHash:'old',ko:'이전'}}))[0].status,'changed');
 });
+
+test('language names can be the next standalone const in a readable chunk',()=>{
+ const map=prefix=>JSON.stringify(Object.fromEntries(Array.from({length:100},(_,i)=>[prefix+i,'Value '+i])));
+ const code='// RO Survivors Build 1234567\n'
+  +['enMap','zhMap','ptMap','jaMap'].map(k=>'const '+k+' = '+map('label')+';\nconst '+k+'Names = '+map('name')+';').join('\n')
+  +'\nconst tables={es:null,en:enMap,"zh-TW":zhMap,"pt-BR":ptMap,ja:jaMap};';
+ const {rows}=extractSnapshot([{url:'https://rag-suvivor.onrender.com/chunks/main-test.js',content:code}]);
+ assert.equal(rows.filter(r=>r.kind==='ui').length,100);
+ assert.equal(rows.filter(r=>r.kind==='name').length,100);
+});

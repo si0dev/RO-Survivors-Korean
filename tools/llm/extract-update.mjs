@@ -1,23 +1,21 @@
 import {writeFile} from 'node:fs/promises';
-import {sourceSnapshot,findPageBundle,auditRuntimeDictionary} from '../../src/browser.mjs';
+import {sourceSnapshot,loadPageBundle,auditRuntimeDictionary,RENDER_GAME_ORIGIN} from '../../src/browser.mjs';
 import {identify,worklist} from '../../src/core.mjs';
 import {loadRecords} from '../records.mjs';
-const origin='https://ro-survivors.com';
-async function get(url){
- const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(25000)});
+const render=process.argv.includes('--render');
+const origin=render?RENDER_GAME_ORIGIN:'https://ro-survivors.com';
+async function get(url,{allowMissing=false}={}){
+ const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(25000),redirect:'error'});
+ if(r.status===404&&allowMissing)return null;
  if(!r.ok||new URL(r.url).origin!==origin)throw Error('Game resource HTTP '+r.status);
  return r.text();
 }
 async function getMain(kind='main'){
  const page=origin+(kind==='main'?'/':'/talents.html');
- const html=await get(page);
+ const html=await get(page,{allowMissing:render&&kind==='talents'});
+ if(html===null)return null;
  const urls=[...html.matchAll(/(?:src|href)\s*=\s*["']([^"']+)["']/gi)].map(m=>m[1]);
- const url=findPageBundle(urls,page);
- if(!url||new URL(url).origin!==origin)throw Error('Game entry bundle missing');
- const content=await get(url);
- const build=content.match(/RO Survivors[^*\n]*?Build\s+([0-9a-f]{7,64})\b/i)?.[1];
- if(!build)throw Error('Build missing');
- return {kind,url,content,build};
+ return loadPageBundle(urls,page,get);
 }
 const [output]=process.argv.slice(2);
 const all=process.argv.includes('--all');
@@ -26,8 +24,9 @@ const main=await getMain();
 if(output==='--build-only'){console.log(main.build);}
 else{
  const talents=await getMain('talents');
- if(talents.build!==main.build)throw Error('Game build mismatch');
- const snapshots=await Promise.all([sourceSnapshot(main,get),sourceSnapshot(talents,get)]);
+ if(!talents)console.log('TALENTS_PAGE_UNAVAILABLE=404');
+ if(talents&&talents.build!==main.build)throw Error('Game build mismatch');
+ const snapshots=await Promise.all([main,talents].filter(Boolean).map(entry=>sourceSnapshot(entry,get)));
  if(snapshots[0].newsScanFailed)throw Error('Latest news extraction failed');
  const unique=new Map();
  // Beta 0.8.2 is the fully translated historical baseline. Retain the

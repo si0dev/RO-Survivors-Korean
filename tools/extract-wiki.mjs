@@ -3,9 +3,10 @@ import {createHash} from 'node:crypto';
 import {readFile,writeFile} from 'node:fs/promises';
 import {loadRecords} from './records.mjs';
 import {identify} from '../src/core.mjs';
+import {loadPageBundle,RENDER_GAME_ORIGIN} from '../src/browser.mjs';
 import {retryWikiScan,wikiFailureCode} from './wiki-scan-retry.mjs';
 
-const origin='https://ro-survivors.com';
+const origin=process.argv.includes('--render')?RENDER_GAME_ORIGIN:'https://ro-survivors.com';
 const browser=await chromium.launch({headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const verify=process.argv.includes('--verify');
@@ -97,14 +98,12 @@ async function scanWiki(korean=false,mark=()=>{}){
  if(names.length<20||new Set(names.map(n=>n.id)).size!==names.length||names.some(n=>!n.id||!n.label))throw Error('Incomplete or ambiguous wiki navigation');
  console.log('NAV '+JSON.stringify(privateDetails?names:{categories:names.length}));
  mark('build');
- const currentBuild=await page.evaluate(async()=>{
-  const urls=[...document.scripts].map(x=>x.src).concat(performance.getEntriesByType('resource').map(x=>x.name));
-  const url=urls.find(x=>x&&new URL(x).origin===location.origin&&/\/build\/main-[^/]+\.js$/.test(new URL(x).pathname));
-  if(!url)throw Error('Main bundle missing');
-  const r=await fetch(url);if(!r.ok)throw Error('Main bundle HTTP '+r.status);
-  return (await r.text()).match(/RO Survivors[^*\n]*?Build\s+([0-9a-f]{7,64})\b/i)?.[1];
- });
- if(!currentBuild)throw Error('Build missing');
+ const urls=await page.evaluate(()=>[...document.scripts].map(x=>x.src).filter(Boolean)
+  .concat(performance.getEntriesByType('resource').map(x=>x.name)));
+ const {build:currentBuild}=await loadPageBundle(urls,page.url(),url=>page.evaluate(async url=>{
+  const r=await fetch(url,{redirect:'error'});if(!r.ok)throw Error('Game bundle HTTP '+r.status);
+  return r.text();
+ },url));
  const source=new Set(),views=new Map();
  const collect=async view=>{
   const texts=await page.evaluate(()=>{

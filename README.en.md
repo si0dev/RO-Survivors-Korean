@@ -4,6 +4,8 @@
 
 This is an **unofficial, AI-assisted fan translation patch** for playing [RO Survivors](https://ro-survivors.com/) in Korean.
 
+The [original site](https://ro-survivors.com/) closed on December 2, 2026. Patch v0.4.33 adds support for the independently hosted [Render address](https://rag-suvivor.onrender.com/). Its standalone talent tree page currently returns 404. Do not enter your old account credentials on that site.
+
 ## Installation
 
 **[Install the Korean patch](https://raw.githubusercontent.com/si0dev/RO-Survivors-Korean/translation-data/ro-ko.user.js)**

@@ -209,10 +209,13 @@ export function patchStatusContent(doc,state,engineVersion,inGame,installRequest
   }
   return parts;
 }
+export const RENDER_GAME_ORIGIN='https://rag-suvivor.onrender.com';
 function sameOriginBuild(value,base=location.href){
   try{
     const url=new URL(value,base);
-    return url.origin===new URL(base).origin&&/^\/build\/[^/]+\.m?js$/.test(url.pathname)?url.href:null;
+    const origin=new URL(base).origin;
+    const path=origin===RENDER_GAME_ORIGIN?/^\/chunks\/[^/]+\.m?js$/:/^\/build\/[^/]+\.m?js$/;
+    return url.origin===origin&&path.test(url.pathname)?url.href:null;
   }catch{return null;}
 }
 export function pageBundleType(pathname){
@@ -221,22 +224,36 @@ export function pageBundleType(pathname){
 export function findPageBundle(urls,pageUrl){
   const kind=pageBundleType(new URL(pageUrl).pathname);
   const pattern=kind==='talents'?/\/talents-[^/]+\.js$/:/\/main-[^/]+\.js$/;
-  return urls.map(value=>sameOriginBuild(value,pageUrl)).find(url=>url&&pattern.test(new URL(url).pathname));
+  const bundles=urls.map(value=>sameOriginBuild(value,pageUrl)).filter(Boolean);
+  const find=rule=>bundles.find(url=>rule.test(new URL(url).pathname));
+  return find(pattern)??(kind==='main'&&new URL(pageUrl).origin===RENDER_GAME_ORIGIN?find(/\/index-[^/]+\.js$/):undefined);
+}
+export async function loadPageBundle(urls,pageUrl,read=fetchText){
+  const kind=pageBundleType(new URL(pageUrl).pathname);
+  let url=findPageBundle(urls,pageUrl);
+  if(!url)throw Error('Page bundle not found: '+kind);
+  let content=await read(url);
+  if(new URL(pageUrl).origin===RENDER_GAME_ORIGIN&&/\/index-[^/]+\.js$/.test(new URL(url).pathname)){
+    const entry=content.match(/\bimport\(\s*["'](\.\/main-[\w-]+\.js)["']\s*\)/)?.[1];
+    if(!entry)throw Error('Render main bundle not found');
+    url=sameOriginBuild(entry,url);
+    content=await read(url);
+  }
+  const build=content.match(/RO Survivors[^*\n]*?Build\s+([0-9a-f]{7,64})\b/i)?.[1];
+  if(!build)throw Error('Game build not found');
+  return {url,build,content,kind};
 }
 async function gameMain(){
   const urls=[...document.querySelectorAll('script[src]')].map(e=>e.src)
     .concat(performance.getEntriesByType('resource').map(e=>e.name));
   const kind=pageBundleType(location.pathname);
   const url=findPageBundle(urls,location.href);
-  if(!url)throw Error('Page bundle not found: '+kind);
   const bundleKey=kind==='talents'?'bundle:talents':'bundle';
   const saved=getSaved(bundleKey);
-  if(saved?.url===url&&saved.build)return {url,build:saved.build,kind};
-  const content=await fetchText(url);
-  const build=content.match(/RO Survivors[^*\n]*?Build\s+([0-9a-f]{7,64})\b/i)?.[1];
-  if(!build)throw Error('Game build not found');
-  setSaved(bundleKey,{url,build});
-  return {url,build,content,kind};
+  if(url&&saved?.url===url&&saved.build)return {url,build:saved.build,kind};
+  const main=await loadPageBundle(urls,location.href);
+  setSaved(bundleKey,{url:main.url,build:main.build});
+  return main;
 }
 export async function collectGameModules(main,read=fetchText){
   const files=[],seen=new Set(),queue=[main.url];
@@ -247,7 +264,7 @@ export async function collectGameModules(main,read=fetchText){
     const content=url===main.url&&main.content!==undefined?main.content:await read(url);
     files.push({url,content});
     // Static imports, dynamic imports and the build's literal lazy-module paths.
-    for(const match of content.matchAll(/["']((?:\.\.?\/|\/build\/)[^"'\s]{1,200}\.m?js(?:\?[^"'\s]*)?)["']/g)){
+    for(const match of content.matchAll(/["']((?:\.\.?\/|\/build\/|\/chunks\/)[^"'\s]{1,200}\.m?js(?:\?[^"'\s]*)?)["']/g)){
       const next=sameOriginBuild(match[1],url);
       if(next&&!seen.has(next)&&!queue.includes(next))queue.push(next);
     }
