@@ -4,6 +4,8 @@
 
 [RO Survivors](https://ro-survivors.com/)를 한국어로 즐길 수 있도록 만든 **AI 번역 기반의 비공식 팬 번역 패치**입니다.
 
+[기존 공식 주소](https://ro-survivors.com/)는 2026년 12월 2일에 종료됐습니다. 패치 v0.4.33부터 별도 운영되는 [Render 주소](https://rag-suvivor.onrender.com/)를 지원합니다. Render의 독립 특성 트리 페이지는 현재 404이며, 한국어 패치로 복구할 수 없습니다. 기존 계정 정보를 이 사이트에 입력하지 마세요.
+
 ## 한국어 패치 설치
 
 **[한국어 패치 설치하기](https://raw.githubusercontent.com/si0dev/RO-Survivors-Korean/translation-data/ro-ko.user.js)**

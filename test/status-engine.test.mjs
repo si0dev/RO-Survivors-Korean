@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildScanDictionary,patchStatusPlacement,gameNoticeTop,pageBundleType,findPageBundle,sourceSnapshot,matchingTalentFallback,hasGameNotice} from '../src/browser.mjs';
+import {buildScanDictionary,patchStatusPlacement,gameNoticeTop,pageBundleType,findPageBundle,loadPageBundle,sourceSnapshot,matchingTalentFallback,hasGameNotice} from '../src/browser.mjs';
 import {shouldPublishEngine} from '../tools/publish-engine.mjs';
 
 test('main status uses the verified sp-version element, never a floating fallback',()=>{
@@ -126,4 +126,25 @@ test('main manifest includes card names as verified name rows',async()=>{
  const snapshot=await sourceSnapshot(main,async url=>url.endsWith('/shared.js')?shared:JSON.stringify({items:{1:{name:'Item'}},cards:{2:{name:'Baphomet Card'}}}));
  assert.ok(snapshot.rows.some(r=>r.kind==='name'&&r.key==='Baphomet Card'&&r.en==='Baphomet Card'));
  assert.ok(snapshot.rows.some(r=>r.kind==='name'&&r.key==='Item'));
+});
+
+test('Render resolves the public index wrapper to its actual main bundle',async()=>{
+ const home='https://rag-suvivor.onrender.com/';
+ const other='https://other.onrender.com/';
+ const index='/chunks/index-test.js', main='/chunks/main-test.js';
+ assert.equal(findPageBundle([other.slice(0,-1)+main,index],home),home.slice(0,-1)+index);
+ assert.equal(findPageBundle([index,main],home),home.slice(0,-1)+main);
+ assert.equal(findPageBundle([index],other),undefined);
+ assert.equal(findPageBundle([index],home+'talents.html'),undefined);
+ const paths=[];
+ const content='/* RO Survivors Build 7e733d390 */';
+ const result=await loadPageBundle([index],home,async url=>{
+  const path=new URL(url).pathname;
+  paths.push(path);
+  if(path===index)return 'void startGame(() => import("./main-test.js"));';
+  if(path===main)return content;
+  throw Error('Unexpected URL');
+ });
+ assert.deepEqual(result,{kind:'main',url:home.slice(0,-1)+main,content,build:'7e733d390'});
+ assert.deepEqual(paths,[index,main]);
 });

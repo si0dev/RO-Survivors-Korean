@@ -174,7 +174,7 @@ export function extractSnapshot(files) {
       if(old==null)uiByKey.set(key,en);
     }
     for(const map of maps){
-      const following=code.slice(map.end,map.end+100).match(new RegExp('^\\s*,\\s*'+ident+'\\s*=\\s*\\{'));
+      const following=code.slice(map.end,map.end+100).match(new RegExp('^\\s*(?:,\\s*|;\\s*const\\s+)'+ident+'\\s*=\\s*\\{'));
       if(!following) throw Error('Adjacent name map not found');
       const next=readMap(code,map.end+following[0].lastIndexOf('{'));
       if(Object.keys(next.map).length<100) throw Error('Unexpected name map size');
